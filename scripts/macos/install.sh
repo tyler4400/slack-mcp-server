@@ -58,7 +58,9 @@ SLACK_MCP_DRAFTS_TOOL=true
 # talked into attaching any readable file.
 SLACK_MCP_DRAFTS_FILE_UPLOAD=false
 SLACK_MCP_AUTH_ALERT_COMMAND=$HOME/.local/bin/slack-mcp-auth-alert
-SLACK_MCP_LOG_LEVEL=info
+# info also logs every tool call with its arguments (search terms, channel
+# IDs), and the log is never rotated.
+SLACK_MCP_LOG_LEVEL=warn
 EOF
   echo "Wrote $ENV_FILE"
 fi

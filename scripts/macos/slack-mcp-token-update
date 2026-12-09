@@ -57,6 +57,9 @@ listen_host() { local h=$(setting SLACK_MCP_HOST); print -r -- "${h:-127.0.0.1}"
 listen_port() { local p=$(setting SLACK_MCP_PORT); print -r -- "${p:-13080}" }
 # Empty when the service is not loaded (set -e must not stop the script there).
 service_pid() { { launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null || true } | awk '$1 == "pid" && $2 == "=" {print $3}' }
+# PIDs listening on the service port, one per line. Comparing them with
+# service_pid keeps another program on the port from passing for the service.
+listeners() { { lsof -nP -a -iTCP:"$(listen_port)" -sTCP:LISTEN -t 2>/dev/null || true } | sort -u }
 
 # store NAME VALUE: write one keychain item and read it back. security -i takes
 # the command on stdin (a pipe, not a temp file), so the value stays out of ps.
@@ -72,9 +75,13 @@ case "${1:-}" in
     xoxd=$(secret xoxd) || die "no session in the keychain"
     who=$(auth_test "$xoxc" "$xoxd") || die "the stored session is rejected; run slack-mcp-token-update"
     echo "Keychain session works for: $who"
-    nc -z "$(listen_host)" "$(listen_port)" 2>/dev/null ||
-      die "the service is not listening on $(listen_host):$(listen_port); see launchctl print gui/$(id -u)/$LABEL and ~/Library/Logs/slack-mcp-server.log"
-    echo "Service is listening on $(listen_host):$(listen_port)."
+    pid=$(service_pid)
+    [[ -n $pid ]] ||
+      die "the service is not running; see launchctl print gui/$(id -u)/$LABEL and ~/Library/Logs/slack-mcp-server.log"
+    listening=$(listeners)
+    [[ $listening == "$pid" ]] ||
+      die "port $(listen_port) is listened on by pid ${${listening//$'\n'/, }:-none}, not by the service (pid $pid); see lsof -nP -iTCP:$(listen_port) -sTCP:LISTEN and ~/Library/Logs/slack-mcp-server.log"
+    echo "Service (pid $pid) is listening on $(listen_host):$(listen_port)."
     exit 0 ;;
   "") ;;
   *) usage; exit 2 ;;
@@ -116,7 +123,7 @@ fi
 # Wait for a new process (not the one being replaced) to listen.
 for _ in {1..30}; do
   pid=$(service_pid)
-  if [[ -n $pid && $pid != "$old_pid" ]] && nc -z "$(listen_host)" "$(listen_port)" 2>/dev/null; then
+  if [[ -n $pid && $pid != "$old_pid" && $(listeners) == "$pid" ]]; then
     echo "Service (pid $pid) is listening on $(listen_host):$(listen_port)."
     exit 0
   fi
