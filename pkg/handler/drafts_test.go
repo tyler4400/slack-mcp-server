@@ -139,6 +139,22 @@ func TestUnitDraftMentionsAmbiguousUserSkipsGroups(t *testing.T) {
 
 	assert.Equal(t, map[string]any{"type": "usergroup", "usergroup_id": "S2"}, mentions.resolve("ops"))
 	assert.Equal(t, []string{"@sam"}, mentions.ambiguous)
+	// Repeated ambiguous mentions are deduplicated.
+	assert.Nil(t, mentions.resolve("sam"))
+	assert.Equal(t, []string{"@sam"}, mentions.ambiguous)
+}
+
+func TestUnitDraftMentionsEmptyUsersSkipsGroups(t *testing.T) {
+	groupsLoaded := false
+	mentions := &draftMentions{
+		users: &provider.UsersCache{Users: map[string]slack.User{}},
+		load: func() ([]slack.UserGroup, error) {
+			groupsLoaded = true
+			return []slack.UserGroup{{ID: "S2", Handle: "ops"}}, nil
+		},
+	}
+	assert.Nil(t, mentions.resolve("ops"), "empty user cache must not fall back to user groups")
+	assert.False(t, groupsLoaded)
 }
 
 func TestUnitMarkdownToRichTextCodeAndBold(t *testing.T) {

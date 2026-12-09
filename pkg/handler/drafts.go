@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -466,7 +467,13 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 	mentions := ch.newDraftMentions(ctx)
 	blocks, unresolved := markdownToRichText(text, mentions.resolve)
 	if len(unresolved) > 0 {
-		names := strings.Join(unresolved, ", ")
+		var uniqueUnresolved []string
+		for _, tag := range unresolved {
+			if !slices.Contains(uniqueUnresolved, tag) {
+				uniqueUnresolved = append(uniqueUnresolved, tag)
+			}
+		}
+		names := strings.Join(uniqueUnresolved, ", ")
 		if len(mentions.ambiguous) > 0 {
 			return nil, fmt.Errorf("mentions %s match more than one user: use <@U…> for the person you mean (users_search shows their IDs). Unresolved: %s; nothing was saved", strings.Join(mentions.ambiguous, ", "), names)
 		}

@@ -960,7 +960,10 @@ func (ap *ApiProvider) KeepUsersFresh(ctx context.Context) {
 	if ap.cacheTTL <= 0 {
 		return
 	}
-	ticker := time.NewTicker(min(ap.cacheTTL, time.Hour))
+	// Never poll more often than once a minute (or minRefreshInterval if larger),
+	// even if SLACK_MCP_CACHE_TTL is configured to a very small value.
+	interval := max(min(ap.cacheTTL, time.Hour), max(ap.minRefreshInterval, time.Minute))
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -977,6 +980,9 @@ func (ap *ApiProvider) KeepUsersFresh(ctx context.Context) {
 // usersCacheExpired reports whether the users were last fetched more than the
 // cache TTL ago; every successful fetch rewrites the cache file.
 func (ap *ApiProvider) usersCacheExpired() bool {
+	if ap.cacheTTL <= 0 {
+		return false
+	}
 	info, err := os.Stat(ap.usersCachePath)
 	return err != nil || time.Since(info.ModTime()) > ap.cacheTTL
 }

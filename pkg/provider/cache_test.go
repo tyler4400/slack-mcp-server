@@ -631,4 +631,7 @@ func TestUnitUsersCacheExpired(t *testing.T) {
 	old := time.Now().Add(-2 * time.Hour)
 	require.NoError(t, os.Chtimes(cacheFile, old, old))
 	assert.True(t, ap.usersCacheExpired(), "older than the TTL")
+
+	ap.cacheTTL = 0
+	assert.False(t, ap.usersCacheExpired(), "TTL 0 means cache forever")
 }

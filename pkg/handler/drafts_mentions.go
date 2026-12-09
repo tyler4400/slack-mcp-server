@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
@@ -60,6 +61,12 @@ func (ch *ConversationsHandler) newDraftMentions(ctx context.Context) *draftMent
 }
 
 func (m *draftMentions) resolve(name string) map[string]any {
+	if m.users == nil || len(m.users.Users) == 0 {
+		// Without the user cache (startup warmup or --no-cache), do not fall
+		// back to user groups: a bare @name meant for a person could otherwise
+		// notify a whole group.
+		return nil
+	}
 	userID, ambiguous := lookupUserByName(m.users, name)
 	if userID != "" {
 		return map[string]any{"type": "user", "user_id": userID}
@@ -67,7 +74,10 @@ func (m *draftMentions) resolve(name string) map[string]any {
 	if ambiguous {
 		// The writer meant one of these people; a user group that happens to
 		// share the handle would notify a whole team instead.
-		m.ambiguous = append(m.ambiguous, "@"+name)
+		tag := "@" + name
+		if !slices.Contains(m.ambiguous, tag) {
+			m.ambiguous = append(m.ambiguous, tag)
+		}
 		return nil
 	}
 	if !m.loaded {

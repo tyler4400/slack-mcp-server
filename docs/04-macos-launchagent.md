@@ -36,7 +36,7 @@ a session is stored. Run `install.sh` again after pulling changes (or with a new
 |---|---|
 | Settings | `~/.config/slack-mcp-server/env` (host, port, enabled tools, draft allowlist) |
 | Secrets | login keychain, service `slack-mcp-server`, accounts `xoxc`, `xoxd`, `api-key` |
-| Log | `~/Library/Logs/slack-mcp-server.log`: warnings and errors; `SLACK_MCP_LOG_LEVEL=info` in the env file also logs each tool call |
+| Log | `~/Library/Logs/slack-mcp-server.log`: warnings and errors by default for new env files (existing env files keep their previous `SLACK_MCP_LOG_LEVEL`; `info` also logs each tool call) |
 | Endpoint | `http://127.0.0.1:13080/mcp`, header `Authorization: Bearer <api-key>` |
 
 The default `SLACK_MCP_ENABLED_TOOLS` in the env file exposes the read-only
