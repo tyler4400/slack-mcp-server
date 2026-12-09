@@ -1,4 +1,8 @@
-name: Release NPM
+name: Release Binaries
+
+# Fork release: build the server for every platform and attach the binaries
+# (plus SHA256SUMS) to a GitHub Release. Upstream also published npm packages
+# and a DXT extension; this fork does not.
 
 on:
   push:
@@ -9,34 +13,31 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  GO_VERSION: 1.25
-  NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-
 permissions:
   contents: write
-  discussions: write
 
 jobs:
   release:
     name: Release
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # git describe needs the tags for the embedded version
 
       - uses: actions/setup-go@v6
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
 
-      - name: Install dependencies
-        run: npm install -g @anthropic-ai/dxt
+      - name: Run unit tests
+        run: make test
 
       - name: Build binaries
         run: make build-all-platforms
 
-      - name: Build DTX Extension
-        run: make build-dxt
+      - name: Checksums
+        run: cd build && sha256sum slack-mcp-server-* > SHA256SUMS
 
       - name: Upload artifacts
         uses: softprops/action-gh-release@v3
@@ -46,10 +47,4 @@ jobs:
           files: |
             LICENSE
             build/slack-mcp-server-*
-            build/slack-mcp-server.dxt
-            .env.dist
-            docker-compose.yml
-
-      - name: Publish npm
-        run:
-          make npm-publish
+            build/SHA256SUMS
