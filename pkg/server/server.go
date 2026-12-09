@@ -696,7 +696,9 @@ func (s *MCPServer) ServeSSE(addr string) *server.SSEServer {
 	)
 }
 
-func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
+// ServeHTTP builds the streamable HTTP transport on /mcp. listenHost is the
+// address the caller will listen on; see auth.HTTPGuard for what it changes.
+func (s *MCPServer) ServeHTTP(addr, listenHost string) *server.StreamableHTTPServer {
 	s.logger.Info("Creating HTTP server",
 		zap.String("context", "console"),
 		zap.String("version", version.Version),
@@ -704,14 +706,20 @@ func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
 		zap.String("commit_hash", version.CommitHash),
 		zap.String("address", addr),
 	)
-	return server.NewStreamableHTTPServer(s.server,
+	httpServer := &http.Server{}
+	streamable := server.NewStreamableHTTPServer(s.server,
 		server.WithEndpointPath("/mcp"),
+		server.WithStreamableHTTPServer(httpServer),
 		server.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
 			ctx = auth.AuthFromRequest(s.logger)(ctx, r)
 
 			return ctx
 		}),
 	)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", auth.HTTPGuard(streamable, listenHost, s.logger))
+	httpServer.Handler = mux
+	return streamable
 }
 
 func (s *MCPServer) ServeStdio() error {

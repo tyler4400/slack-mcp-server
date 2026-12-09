@@ -142,7 +142,7 @@ func main() {
 			port = strconv.Itoa(defaultSsePort)
 		}
 
-		httpServer := s.ServeHTTP(":" + port)
+		httpServer := s.ServeHTTP(":"+port, host)
 		logger.Info(
 			fmt.Sprintf("HTTP server listening on %s", fmt.Sprintf("%s:%s", host, port)),
 			zap.String("context", "console"),
