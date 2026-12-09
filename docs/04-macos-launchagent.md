@@ -13,20 +13,24 @@ per-user LaunchAgent, serving every client over HTTP on `127.0.0.1`:
 
 ## Install
 
-Needs Go to build from the checkout (or pass a release binary as the argument):
+Clone the repository and run `scripts/macos/install.sh` (needs Go to build from the checkout; or download a prebuilt macOS binary from [GitHub Releases](https://github.com/tyler4400/slack-mcp-server/releases) and pass its path as the argument, no Go needed):
 
 ```bash
+# Build from this checkout:
 scripts/macos/install.sh
-slack-mcp-token-update
+# Or install a prebuilt release binary without Go:
+# scripts/macos/install.sh ~/Downloads/slack-mcp-server-darwin-arm64
+
+~/.local/bin/slack-mcp-token-update
 ```
 
-`install.sh` installs into `~/.local/bin`: the server, `slack-mcp-run` (the
-LaunchAgent entry point), `slack-mcp-token-update` and `slack-mcp-auth-alert`.
+Add `~/.local/bin` to your `PATH` (e.g. `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`) if you want to run `slack-mcp-token-update` without a path prefix.
+
+`install.sh` sets up **one** background service (`local.slack-mcp-server`), not multiple daemons. It places four files into `~/.local/bin`: the `slack-mcp-server` binary plus three helper scripts (`slack-mcp-run` as the LaunchAgent entry point, `slack-mcp-token-update` to save/check tokens, and `slack-mcp-auth-alert` for expiry notifications).
 It also writes `~/.config/slack-mcp-server/env` (settings without secrets; an
 existing file is kept), generates an API key in the keychain and writes
 `~/Library/LaunchAgents/local.slack-mcp-server.plist`. The service starts once
-a session is stored. Run `install.sh` again after pulling changes: it rebuilds
-and restarts the service.
+a session is stored. Run `install.sh` again after pulling changes (or with a newer release binary): it replaces the binary and helper scripts and restarts the service, while preserving your existing `~/.config/slack-mcp-server/env`.
 
 | Item | Location |
 |---|---|

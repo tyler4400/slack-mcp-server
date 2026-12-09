@@ -129,6 +129,9 @@ func TestValidToolNames(t *testing.T) {
 	})
 
 	t.Run("constants match their string values", func(t *testing.T) {
+		assert.Equal(t, "drafts_create", ToolDraftsCreate)
+		assert.Equal(t, "drafts_list", ToolDraftsList)
+		assert.Equal(t, "drafts_delete", ToolDraftsDelete)
 		assert.Equal(t, "conversations_history", ToolConversationsHistory)
 		assert.Equal(t, "conversations_replies", ToolConversationsReplies)
 		assert.Equal(t, "conversations_add_message", ToolConversationsAddMessage)
@@ -499,4 +502,26 @@ func TestUnitLoggableToolParamsRedactsDraftText(t *testing.T) {
 	other := mcp.CallToolRequest{}
 	other.Params.Name = ToolChannelsList
 	assert.Equal(t, other.Params, loggableToolParams(other))
+}
+
+func TestUnitShouldAddTool_WriteTool_Drafts(t *testing.T) {
+	t.Run("empty enabledTools and no env var - not registered", func(t *testing.T) {
+		t.Setenv("SLACK_MCP_DRAFTS_TOOL", "")
+		for _, tool := range []string{ToolDraftsCreate, ToolDraftsList, ToolDraftsDelete} {
+			assert.False(t, shouldAddTool(tool, []string{}, "SLACK_MCP_DRAFTS_TOOL"))
+		}
+	})
+
+	t.Run("empty enabledTools and env var set - registered", func(t *testing.T) {
+		t.Setenv("SLACK_MCP_DRAFTS_TOOL", "true")
+		for _, tool := range []string{ToolDraftsCreate, ToolDraftsList, ToolDraftsDelete} {
+			assert.True(t, shouldAddTool(tool, []string{}, "SLACK_MCP_DRAFTS_TOOL"))
+		}
+	})
+
+	t.Run("explicit enabledTools includes drafts tool - registered without env var", func(t *testing.T) {
+		t.Setenv("SLACK_MCP_DRAFTS_TOOL", "")
+		assert.True(t, shouldAddTool(ToolDraftsCreate, []string{ToolDraftsCreate}, "SLACK_MCP_DRAFTS_TOOL"))
+		assert.False(t, shouldAddTool(ToolDraftsDelete, []string{ToolDraftsCreate}, "SLACK_MCP_DRAFTS_TOOL"))
+	})
 }
