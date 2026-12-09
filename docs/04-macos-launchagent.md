@@ -36,14 +36,21 @@ and restarts the service.
 | Endpoint | `http://127.0.0.1:13080/mcp`, header `Authorization: Bearer <api-key>` |
 
 The default `SLACK_MCP_ENABLED_TOOLS` in the env file exposes the read-only
-tools and the drafts tools only: nothing can post, react, change user groups,
-join, leave or mark channels read.
+tools and the drafts tools only: nothing can post, react, change user groups
+(`usergroups_me` can join and leave, so it is left out), join, leave or mark
+channels read. `drafts_create` cannot upload local files unless you set
+`SLACK_MCP_DRAFTS_FILE_UPLOAD=true`.
+
+Over HTTP every request needs the API key, `initialize` and `tools/list`
+included, and while the server listens on a loopback address it rejects
+requests whose `Host` header is not loopback (protection against DNS
+rebinding from a web page).
 
 ## Store or refresh the Slack session
 
 `slack-mcp-token-update` asks for both values (input hidden), checks them with
 `auth.test` before saving anything, stores them in the keychain and restarts
-the service. `slack-mcp-token-update --check` tests the stored session.
+the service. `slack-mcp-token-update --check` tests the stored session and that the service is listening.
 
 To get the values from web Slack in Chrome:
 
@@ -56,7 +63,9 @@ To get the values from web Slack in Chrome:
    copy the value of the cookie named `d` (it starts with `xoxd-`). It is
    HttpOnly, so the Console cannot read it.
 
-Signing out of Slack in that browser ends the session; refresh it the same way.
+If you copied the cookie with DevTools' "Show URL-decoded" on, the script
+encodes it back. Signing out of Slack in that browser ends the session;
+refresh it the same way.
 
 When Slack rejects the session (`invalid_auth` and similar), the server runs
 `SLACK_MCP_AUTH_ALERT_COMMAND`; the installed `slack-mcp-auth-alert` shows a

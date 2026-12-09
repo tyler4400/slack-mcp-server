@@ -20,15 +20,19 @@ SERVICE=slack-mcp-server
 mkdir -p "$BIN_DIR" "$CONF_DIR" "${PLIST:h}"
 
 # 1. Binary
+# Build next to the target and move it into place, so a running server's file
+# is replaced rather than overwritten.
+staged="$BIN_DIR/.slack-mcp-server.new"
 if [[ -n ${1:-} ]]; then
-  install -m 755 "$1" "$BIN_DIR/slack-mcp-server"
+  install -m 755 "$1" "$staged"
 else
   version=$(git -C "$REPO" describe --tags --always --dirty)
   pkg=github.com/korotovsky/slack-mcp-server/pkg/version
-  (cd "$REPO" && go build -o "$BIN_DIR/slack-mcp-server" \
+  (cd "$REPO" && CGO_ENABLED=0 go build -o "$staged" \
     -ldflags "-s -w -X '$pkg.Version=$version' -X '$pkg.CommitHash=$(git rev-parse HEAD)' -X '$pkg.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)' -X '$pkg.BinaryName=slack-mcp-server'" \
     ./cmd/slack-mcp-server)
 fi
+mv -f "$staged" "$BIN_DIR/slack-mcp-server"
 echo "Installed $BIN_DIR/slack-mcp-server"
 
 # 2. Helper scripts
@@ -44,10 +48,15 @@ if [[ ! -f $ENV_FILE ]]; then
 SLACK_MCP_HOST=127.0.0.1
 SLACK_MCP_PORT=13080
 # Tools MCP clients may call: read-only tools plus drafts. Posting, reactions,
-# user group changes, joining/leaving and marking as read stay off.
-SLACK_MCP_ENABLED_TOOLS=conversations_history,conversations_replies,conversations_search_messages,conversations_unreads,channels_list,users_search,usergroups_list,usergroups_me,saved_list,attachment_get_data,drafts_create,drafts_list,drafts_delete
-# Channels drafts_create may target: true for any, or a comma-separated allowlist.
+# user group changes (usergroups_me can join/leave), joining/leaving channels
+# and marking as read stay off.
+SLACK_MCP_ENABLED_TOOLS=conversations_history,conversations_replies,conversations_search_messages,conversations_unreads,channels_list,users_search,usergroups_list,saved_list,attachment_get_data,drafts_create,drafts_list,drafts_delete
+# Channels drafts_create and drafts_delete may target: true for any, or a
+# comma-separated channel ID allowlist.
 SLACK_MCP_DRAFTS_TOOL=true
+# Let drafts_create upload local files (file_paths). Off: an agent could be
+# talked into attaching any readable file.
+SLACK_MCP_DRAFTS_FILE_UPLOAD=false
 SLACK_MCP_AUTH_ALERT_COMMAND=$HOME/.local/bin/slack-mcp-auth-alert
 SLACK_MCP_LOG_LEVEL=info
 EOF
@@ -79,9 +88,17 @@ cat > "$PLIST" <<EOF
 </dict>
 </plist>
 EOF
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+# The log may record search terms and channel names: keep it private.
+touch "$LOG" && chmod 600 "$LOG"
+
+if launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null; then
+  for _ in {1..10}; do # bootout returns before the job is fully gone
+    launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
+fi
 if security find-generic-password -s "$SERVICE" -a xoxc >/dev/null 2>&1; then
-  launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  launchctl bootstrap "gui/$(id -u)" "$PLIST" || { sleep 2; launchctl bootstrap "gui/$(id -u)" "$PLIST"; }
   echo "Loaded LaunchAgent $LABEL (log: $LOG)"
 else
   # Without a session the server would only exit and be restarted every minute.

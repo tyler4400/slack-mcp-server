@@ -12,7 +12,6 @@ mkdir -p "${stamp:h}"
 if [[ -f $stamp ]] && (( $(date +%s) - $(stat -f %m "$stamp") < 3600 )); then
   exit 0
 fi
-touch "$stamp"
-
 echo "$(date '+%F %T') auth alert: $code" >&2
-osascript -e "display notification \"Slack rejected the session ($code). Run slack-mcp-token-update in a terminal to paste a fresh token.\" with title \"Slack MCP\" sound name \"Basso\""
+# Only a notification that was shown starts the one-hour quiet period.
+osascript -e "display notification \"Slack rejected the session ($code). Run slack-mcp-token-update in a terminal to paste a fresh token.\" with title \"Slack MCP\" sound name \"Basso\"" && touch "$stamp"

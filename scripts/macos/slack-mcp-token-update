@@ -52,12 +52,28 @@ print(r["user"], "@", r["team"])
 
 secret() { security find-generic-password -s "$SERVICE" -a "$1" -w 2>/dev/null }
 
+setting() { [[ -f $ENV_FILE ]] && (source "$ENV_FILE" && print -r -- "${(P)1:-}") }
+listen_host() { local h=$(setting SLACK_MCP_HOST); print -r -- "${h:-127.0.0.1}" }
+listen_port() { local p=$(setting SLACK_MCP_PORT); print -r -- "${p:-13080}" }
+service_pid() { launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | awk '$1 == "pid" && $2 == "=" {print $3}' }
+
+# store NAME VALUE: write one keychain item and read it back. security -i takes
+# the command on stdin (a pipe, not a temp file), so the value stays out of ps.
+store() {
+  print -r -- "add-generic-password -U -s $SERVICE -a $1 -w $2" | security -i
+  [[ $(secret "$1") == "$2" ]] || die "could not save $1 to the keychain"
+}
+
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
   --check)
     xoxc=$(secret xoxc) || die "no session in the keychain"
     xoxd=$(secret xoxd) || die "no session in the keychain"
-    echo "Keychain session works for: $(auth_test "$xoxc" "$xoxd")"
+    who=$(auth_test "$xoxc" "$xoxd") || die "the stored session is rejected; run slack-mcp-token-update"
+    echo "Keychain session works for: $who"
+    nc -z "$(listen_host)" "$(listen_port)" 2>/dev/null ||
+      die "the service is not listening on $(listen_host):$(listen_port); see launchctl print gui/$(id -u)/$LABEL and ~/Library/Logs/slack-mcp-server.log"
+    echo "Service is listening on $(listen_host):$(listen_port)."
     exit 0 ;;
   "") ;;
   *) usage; exit 2 ;;
@@ -70,21 +86,23 @@ xoxc="${xoxc//[[:space:]]/}"
 xoxd="${xoxd//[[:space:]]/}"
 [[ $xoxc == xoxc-* ]] || die "the token must start with xoxc-"
 [[ $xoxd == xoxd-* ]] || die "the d cookie must start with xoxd-"
+if [[ $xoxd == *[+/=]* ]]; then
+  # Copied with DevTools' "Show URL-decoded": encode it the way the browser sends it.
+  xoxd=$(print -r -- "$xoxd" | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe="%"))')
+fi
 [[ $xoxc$xoxd != *[^A-Za-z0-9%._-]* ]] || die "unexpected characters; copy the values again"
 
 # Check before saving, so a bad paste never replaces a working session.
 who=$(auth_test "$xoxc" "$xoxd") || die "Slack did not accept this session; nothing was changed"
 echo "Signed in as $who"
 
-# security -i reads the commands from stdin, keeping the values out of ps.
-security -i <<EOF
-add-generic-password -U -s $SERVICE -a xoxc -w $xoxc
-add-generic-password -U -s $SERVICE -a xoxd -w $xoxd
-EOF
+store xoxc "$xoxc"
+store xoxd "$xoxd"
 rm -f "$HOME/Library/Caches/slack-mcp-server/last-auth-alert"
 echo "Saved to the login keychain (service $SERVICE)."
 
 plist=$HOME/Library/LaunchAgents/$LABEL.plist
+old_pid=$(service_pid)
 if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
   launchctl kickstart -k "gui/$(id -u)/$LABEL"
 elif [[ -f $plist ]]; then
@@ -94,11 +112,11 @@ else
   exit 0
 fi
 
-port=13080
-[[ -f $ENV_FILE ]] && port=$(source "$ENV_FILE" && echo "${SLACK_MCP_PORT:-13080}")
+# Wait for a new process (not the one being replaced) to listen.
 for _ in {1..30}; do
-  if nc -z 127.0.0.1 "$port" 2>/dev/null; then
-    echo "Service restarted and listening on 127.0.0.1:$port."
+  pid=$(service_pid)
+  if [[ -n $pid && $pid != "$old_pid" ]] && nc -z "$(listen_host)" "$(listen_port)" 2>/dev/null; then
+    echo "Service (pid $pid) is listening on $(listen_host):$(listen_port)."
     exit 0
   fi
   sleep 1

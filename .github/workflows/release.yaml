@@ -35,6 +35,8 @@ jobs:
 
       - name: Build binaries
         run: make build-all-platforms
+        env:
+          CGO_ENABLED: "0" # static binaries for every platform
 
       - name: Checksums
         run: cd build && sha256sum slack-mcp-server-* > SHA256SUMS
