@@ -55,7 +55,8 @@ secret() { security find-generic-password -s "$SERVICE" -a "$1" -w 2>/dev/null }
 setting() { [[ -f $ENV_FILE ]] && (source "$ENV_FILE" && print -r -- "${(P)1:-}") }
 listen_host() { local h=$(setting SLACK_MCP_HOST); print -r -- "${h:-127.0.0.1}" }
 listen_port() { local p=$(setting SLACK_MCP_PORT); print -r -- "${p:-13080}" }
-service_pid() { launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | awk '$1 == "pid" && $2 == "=" {print $3}' }
+# Empty when the service is not loaded (set -e must not stop the script there).
+service_pid() { { launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null || true } | awk '$1 == "pid" && $2 == "=" {print $3}' }
 
 # store NAME VALUE: write one keychain item and read it back. security -i takes
 # the command on stdin (a pipe, not a temp file), so the value stays out of ps.
