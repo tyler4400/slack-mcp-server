@@ -82,8 +82,24 @@ func loadSession(ctx context.Context, refresh bool) (*sessionCreds, error) {
 	return cachedSession, nil
 }
 
+// draftsHTTPClient bounds every drafts/files call; uploads are at most 5 MB.
+var draftsHTTPClient = &http.Client{Timeout: 60 * time.Second}
+
+// draftFileUploadsEnabled gates file_paths: reading arbitrary local files and
+// uploading them to Slack is off unless the server owner turns it on.
+func draftFileUploadsEnabled() bool {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv("SLACK_MCP_DRAFTS_FILE_UPLOAD")))
+	return value == "true" || value == "1" || value == "yes"
+}
+
 func sessionAPICall(ctx context.Context, method string, form url.Values) (map[string]any, error) {
-	for attempt := 0; attempt < 2; attempt++ {
+	// A rejected session is read again once, but only a credentials command can
+	// return a different one; environment tokens would just fail again.
+	attempts := 1
+	if strings.TrimSpace(os.Getenv("SLACK_MCP_SESSION_CREDS_COMMAND")) != "" {
+		attempts = 2
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
 		creds, err := loadSession(ctx, attempt > 0)
 		if err != nil {
 			return nil, err
@@ -99,7 +115,7 @@ func sessionAPICall(ctx context.Context, method string, form url.Values) (map[st
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Cookie", "d="+creds.D)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := draftsHTTPClient.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("%s request failed: %w", method, err)
 		}
@@ -117,7 +133,7 @@ func sessionAPICall(ctx context.Context, method string, form url.Values) (map[st
 		}
 		slackErr, _ := result["error"].(string)
 		if authalert.IsAuthError(slackErr) {
-			if attempt == 0 {
+			if attempt+1 < attempts {
 				continue // the desktop session rotated; read it again once
 			}
 			authalert.Report(slackErr)
@@ -146,7 +162,7 @@ func uploadFilePrivately(ctx context.Context, name string, content []byte) (stri
 	if err != nil {
 		return "", err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := draftsHTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("uploading %s: %w", name, err)
 	}
@@ -179,41 +195,55 @@ func inlineElements(line string, resolve mentionResolver, unresolved *[]string) 
 	var elements []map[string]any
 	last := 0
 	for _, m := range inlinePattern.FindAllStringSubmatchIndex(line, -1) {
-		var element map[string]any
+		var produced []map[string]any
 		end := m[1]
 		switch {
 		case m[2] >= 0:
-			element = map[string]any{"type": "text", "text": line[m[2]:m[3]], "style": map[string]any{"bold": true}}
+			// Bold text may itself hold mentions or links; style every piece.
+			for _, element := range inlineElements(line[m[2]:m[3]], resolve, unresolved) {
+				style, _ := element["style"].(map[string]any)
+				if style == nil {
+					style = map[string]any{}
+				}
+				style["bold"] = true
+				element["style"] = style
+				produced = append(produced, element)
+			}
 		case m[4] >= 0:
-			element = map[string]any{"type": "text", "text": line[m[4]:m[5]], "style": map[string]any{"code": true}}
+			produced = append(produced, map[string]any{"type": "text", "text": line[m[4]:m[5]], "style": map[string]any{"code": true}})
 		case m[6] >= 0:
-			element = map[string]any{"type": "link", "text": line[m[6]:m[7]], "url": line[m[8]:m[9]]}
+			produced = append(produced, map[string]any{"type": "link", "text": line[m[6]:m[7]], "url": line[m[8]:m[9]]})
 		case m[10] >= 0:
-			element = map[string]any{"type": "user", "user_id": line[m[10]:m[11]]}
+			produced = append(produced, map[string]any{"type": "user", "user_id": line[m[10]:m[11]]})
 		case m[12] >= 0:
-			element = map[string]any{"type": "usergroup", "usergroup_id": line[m[12]:m[13]]}
+			produced = append(produced, map[string]any{"type": "usergroup", "usergroup_id": line[m[12]:m[13]]})
 		case m[14] >= 0:
-			element = map[string]any{"type": "channel", "channel_id": line[m[14]:m[15]]}
+			produced = append(produced, map[string]any{"type": "channel", "channel_id": line[m[14]:m[15]]})
 		case m[16] >= 0:
-			element = map[string]any{"type": "broadcast", "range": line[m[16]:m[17]]}
+			produced = append(produced, map[string]any{"type": "broadcast", "range": line[m[16]:m[17]]})
 		default:
 			if !isMentionBoundary(line, m[0]) {
 				continue // part of a word, e.g. an e-mail address
 			}
 			// Trailing punctuation ("@alice." at the end of a sentence) is not part of the name.
 			end = m[0] + 1 + len(strings.TrimRight(line[m[18]:m[19]], "._-"))
-			name := line[m[0]+1 : end]
-			if element = mentionFromName(name, resolve); element == nil && unresolved != nil {
-				*unresolved = append(*unresolved, "@"+name)
+			if end < len(line) && line[end] == '/' {
+				continue // a package scope such as @scope/pkg
 			}
-		}
-		if element == nil {
-			continue
+			name := line[m[0]+1 : end]
+			element := mentionFromName(name, resolve)
+			if element == nil {
+				if unresolved != nil {
+					*unresolved = append(*unresolved, "@"+name)
+				}
+				continue
+			}
+			produced = append(produced, element)
 		}
 		if m[0] > last {
 			elements = append(elements, map[string]any{"type": "text", "text": line[last:m[0]]})
 		}
-		elements = append(elements, element)
+		elements = append(elements, produced...)
 		last = end
 	}
 	if last < len(line) {
@@ -225,9 +255,10 @@ func inlineElements(line string, resolve mentionResolver, unresolved *[]string) 
 var bulletPattern = regexp.MustCompile(`^(\s*)[-*•]\s+(.*)$`)
 
 // markdownToRichText converts a small markdown subset (paragraphs, "- " bullets
-// with two-space indents, **bold**, `code`, [text](url)) and Slack mentions
-// (<@U…>, <!subteam^S…>, <#C…>, <!here>, bare @name) to one rich_text block.
-// It also returns the bare @names that resolve did not recognize.
+// with two-space indents, **bold**, `code`, ```fenced code```, [text](url)) and
+// Slack mentions (<@U…>, <!subteam^S…>, <#C…>, <!here>, bare @name) to one
+// rich_text block. It also returns the bare @names that resolve did not
+// recognize; text inside code is never read as a mention.
 func markdownToRichText(markdown string, resolve mentionResolver) ([]map[string]any, []string) {
 	var unresolved []string
 	var blocks []map[string]any
@@ -270,7 +301,36 @@ func markdownToRichText(markdown string, resolve mentionResolver) ([]map[string]
 		listIndent = -1
 	}
 
+	var fence []string
+	inFence := false
+	flushFence := func() {
+		if text := strings.Join(fence, "\n"); strings.TrimSpace(text) != "" {
+			blocks = append(blocks, map[string]any{"type": "rich_text_preformatted", "elements": []map[string]any{{"type": "text", "text": text}}})
+		}
+		fence = nil
+	}
+
 	for _, line := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "```") {
+			if inFence {
+				flushFence()
+				inFence = false
+				continue
+			}
+			flushList()
+			flushSection()
+			if inner := strings.TrimPrefix(trimmed, "```"); len(inner) > 3 && strings.HasSuffix(inner, "```") {
+				fence = []string{strings.TrimSuffix(inner, "```")} // ```one line```
+				flushFence()
+				continue
+			}
+			inFence = true // the rest of the opening line is a language tag
+			continue
+		}
+		if inFence {
+			fence = append(fence, line)
+			continue
+		}
 		if m := bulletPattern.FindStringSubmatch(line); m != nil {
 			flushSection()
 			indent := len(strings.ReplaceAll(m[1], "\t", "  ")) / 2
@@ -305,6 +365,7 @@ func markdownToRichText(markdown string, resolve mentionResolver) ([]map[string]
 	}
 	flushList()
 	flushSection()
+	flushFence() // an unclosed fence still keeps its text
 	return []map[string]any{{"type": "rich_text", "elements": blocks}}, unresolved
 }
 
@@ -334,7 +395,7 @@ func richTextPreview(blocks any, limit int) string {
 			}
 			if elements, ok := v["elements"]; ok {
 				walk(elements)
-				if v["type"] == "rich_text_section" {
+				if v["type"] == "rich_text_section" || v["type"] == "rich_text_preformatted" {
 					b.WriteString(" ")
 				}
 			}
@@ -398,9 +459,21 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 	if threadTS != "" && !strings.Contains(threadTS, ".") {
 		return nil, errors.New("thread_ts must be a valid timestamp in format 1234567890.123456")
 	}
-	blocks, unresolved := markdownToRichText(text, ch.draftMentionResolver(ctx))
+	paths := splitList(request.GetString("file_paths", ""))
+	if len(paths) > 0 && !draftFileUploadsEnabled() {
+		return nil, errors.New("file_paths is disabled: uploading local files needs SLACK_MCP_DRAFTS_FILE_UPLOAD=true on the server; nothing was saved")
+	}
+	mentions := ch.newDraftMentions(ctx)
+	blocks, unresolved := markdownToRichText(text, mentions.resolve)
 	if len(unresolved) > 0 {
-		return nil, fmt.Errorf("unknown or ambiguous mentions: %s. Use <@U…> or <!subteam^S…>, the exact Slack username, or drop the @; nothing was saved", strings.Join(unresolved, ", "))
+		names := strings.Join(unresolved, ", ")
+		if ready, _ := ch.apiProvider.IsReady(); !ready {
+			return nil, fmt.Errorf("could not check mentions %s: the Slack user cache is still loading. Retry in a few seconds or use <@U…>; nothing was saved", names)
+		}
+		if mentions.groupsErr != nil {
+			return nil, fmt.Errorf("could not check mentions %s: user groups lookup failed (%v). Use <@U…> or <!subteam^S…>; nothing was saved", names, mentions.groupsErr)
+		}
+		return nil, fmt.Errorf("unknown or ambiguous mentions: %s. Use <@U…> or <!subteam^S…>, the exact Slack username, put non-mention @ text in `code`, or drop the @; nothing was saved", names)
 	}
 
 	// Each message box (a channel, or one thread) holds at most one attached
@@ -420,6 +493,9 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 			continue
 		}
 		if replaceID != "" && draft["id"] == replaceID {
+			if draftThread != threadTS {
+				return nil, fmt.Errorf("replace_draft_id %q belongs to a different thread of channel %s; nothing was changed", replaceID, channel)
+			}
 			replace = draft
 			continue
 		}
@@ -431,7 +507,6 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 		return nil, fmt.Errorf("replace_draft_id %q is not an unsent draft in channel %s", replaceID, channel)
 	}
 
-	paths := splitList(request.GetString("file_paths", ""))
 	fileIDs := splitList(request.GetString("file_ids", ""))
 	type uploaded struct {
 		ID   string `json:"file_id"`
@@ -652,12 +727,31 @@ func (ch *ConversationsHandler) DraftsListHandler(ctx context.Context, request m
 
 // DraftsDeleteHandler deletes one unsent draft. Files attached to it are kept.
 func (ch *ConversationsHandler) DraftsDeleteHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if _, err := draftsToolConfig(); err != nil {
+	config, err := draftsToolConfig()
+	if err != nil {
 		return nil, err
 	}
 	draftID := strings.TrimSpace(request.GetString("draft_id", ""))
 	if !strings.HasPrefix(draftID, "Dr") {
 		return nil, errors.New("draft_id is required (from drafts_list)")
+	}
+	// The channel allowlist applies to deletes as well as creates.
+	drafts, err := listActiveDrafts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	channel := ""
+	for _, draft := range drafts {
+		if draft["id"] == draftID {
+			channel, _ = draftDestination(draft)
+			break
+		}
+	}
+	if channel == "" {
+		return nil, fmt.Errorf("draft_id %q is not an unsent draft", draftID)
+	}
+	if !isChannelAllowedForConfig(channel, config) {
+		return nil, fmt.Errorf("drafts_delete is not allowed for channel %q by SLACK_MCP_DRAFTS_TOOL", channel)
 	}
 	if err := deleteDraft(ctx, draftID); err != nil {
 		return nil, err

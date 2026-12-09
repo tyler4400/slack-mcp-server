@@ -243,12 +243,12 @@ Save an **unsent** draft in a channel, DM or thread. Nothing is posted: the draf
 
 - **Parameters:**
   - `channel_id` (string, required): Channel or DM ID, or `#name` / `@username_dm`.
-  - `text` (string, required): Paragraphs, `- ` bullets (two-space indent for nesting), `**bold**`, `` `code` ``, `[text](url)` links and mentions, converted to Slack rich text. Mentions: `<@U…>`, `<!subteam^S…>`, `<#C…>`, `@here`/`@channel`, or `@name` (username, display name or user group handle). An unknown or ambiguous `@name` fails without saving.
+  - `text` (string, required): Paragraphs, `- ` bullets (two-space indent for nesting), `**bold**`, `` `code` ``, fenced code blocks, `[text](url)` links and mentions, converted to Slack rich text. Mentions: `<@U…>`, `<!subteam^S…>`, `<#C…>`, `@here`/`@channel`, or `@name` (username, display name or user group handle). An unknown or ambiguous `@name` fails without saving; `@` inside code, e-mail addresses, URLs and `@scope/pkg` is left alone.
   - `thread_ts` (string, optional): Parent message timestamp, to draft a thread reply.
   - `broadcast` (boolean, optional): For thread replies, also send to the channel.
-  - `file_paths` (string, optional): Comma-separated absolute paths of local files to attach (5 MB max each).
+  - `file_paths` (string, optional): Comma-separated absolute paths of local files to attach (5 MB max each). Needs `SLACK_MCP_DRAFTS_FILE_UPLOAD=true`.
   - `file_ids` (string, optional): Comma-separated IDs of files already in Slack.
-  - `replace_draft_id` (string, optional): ID (from `drafts_list`) of an unsent draft in this channel to replace. Use it only for a draft the agent created, never for one the user wrote.
+  - `replace_draft_id` (string, optional): ID (from `drafts_list`) of an unsent draft in the same channel and thread to replace. Use it only for a draft the agent created, never for one the user wrote.
 
 ### 20. drafts_list
 List the user's unsent drafts: ID, channel, thread, whether it sits in the message box, text preview and attached file IDs. Same session requirement as `drafts_create`.
@@ -257,7 +257,7 @@ List the user's unsent drafts: ID, channel, thread, whether it sits in the messa
   - `channel_id` (string, optional): Only list drafts for this channel or DM.
 
 ### 21. drafts_delete
-Delete one unsent draft. Attached files are kept. Same session requirement as `drafts_create`.
+Delete one unsent draft. Attached files are kept. Follows the `SLACK_MCP_DRAFTS_TOOL` channel allowlist. Same session requirement as `drafts_create`.
 
 - **Parameters:**
   - `draft_id` (string, required): Draft ID from `drafts_list`.
@@ -319,7 +319,8 @@ Fetches a CSV directory of all users in the workspace.
 | `SLACK_MCP_ADD_MESSAGE_UNFURLING` | No        | `nil`                     | Enable to let Slack unfurl posted links or set comma-separated list of domains e.g. `github.com,slack.com` to whitelist unfurling only for them. If text contains whitelisted and unknown domain unfurling will be disabled for security reasons.                                         |
 | `SLACK_MCP_REACTION_TOOL`        | No        | `nil`                     | Enable `reactions_add` and `reactions_remove` tools by setting to `true` for all channels, a comma-separated list of channel IDs to whitelist specific channels, or use `!` before a channel ID to allow all except specified ones. If empty, the tools are only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
 | `SLACK_MCP_ATTACHMENT_TOOL`      | No        | `nil`                     | Enable the `attachment_get_data` tool by setting to `true`, `1`, or `yes`. Does not support channel-level restrictions. If empty, the tool is only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
-| `SLACK_MCP_DRAFTS_TOOL`          | No        | `nil`                     | Enable `drafts_create`, `drafts_list` and `drafts_delete` with `true`, or a comma-separated channel ID allowlist for `drafts_create`. If empty, the tools are only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
+| `SLACK_MCP_DRAFTS_TOOL`          | No        | `nil`                     | Enable `drafts_create`, `drafts_list` and `drafts_delete` with `true`, or a comma-separated channel ID allowlist for `drafts_create` and `drafts_delete`. If empty, the tools are only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
+| `SLACK_MCP_DRAFTS_FILE_UPLOAD`   | No        | `false`                   | Allow `drafts_create` to read local files (`file_paths`) and upload them to Slack. Off by default, because an agent could be talked into attaching any readable file. `file_ids` of files already in Slack work either way. |
 | `SLACK_MCP_SESSION_CREDS_COMMAND` | No       | `nil`                     | For the drafts tools when the server runs with an OAuth token: a command that prints `{"xoxc": "...", "d": "..."}` for a signed-in browser session. Not needed with `SLACK_MCP_XOXC_TOKEN`/`SLACK_MCP_XOXD_TOKEN`. |
 | `SLACK_MCP_AUTH_ALERT_COMMAND`  | No        | `nil`                     | Executable run with the Slack error code (`invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive`) when Slack rejects the session, at most once per 30 minutes, e.g. to show a desktop notification. See [docs/04-macos-launchagent.md](docs/04-macos-launchagent.md). |
 | `SLACK_MCP_MARK_TOOL`             | No        | `nil`                     | Enable the `conversations_mark` tool by setting to `true` or `1`. Disabled by default to prevent accidental marking of messages as read.                                                                                                                                                  |

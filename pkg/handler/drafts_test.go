@@ -100,10 +100,48 @@ func TestUnitLookupUserByName(t *testing.T) {
 		UsersInv: map[string]string{"xunwei.zheng": "U1", "sam.lee": "U2", "sam.kim": "U3", "gone": "U4"},
 	}
 	assert.Equal(t, "U1", lookupUserByName(users, "xunwei.zheng"))
+	assert.Equal(t, "U1", lookupUserByName(users, "Xunwei.Zheng"), "username, case-insensitive")
 	assert.Equal(t, "U1", lookupUserByName(users, "xunwei"), "display name, case-insensitive")
 	assert.Equal(t, "", lookupUserByName(users, "sam"), "ambiguous display name")
+	assert.Equal(t, "", lookupUserByName(users, "gone"), "deleted users never match")
 	assert.Equal(t, "", lookupUserByName(users, "nobody"))
 	assert.Equal(t, "", lookupUserByName(nil, "xunwei"))
+
+	// A username beats someone else's identical display name.
+	users.Users["U5"] = slack.User{ID: "U5", Name: "bob", Profile: slack.UserProfile{DisplayName: "robert"}}
+	users.Users["U6"] = slack.User{ID: "U6", Name: "robert"}
+	assert.Equal(t, "U6", lookupUserByName(users, "robert"))
+}
+
+func TestUnitMarkdownToRichTextCodeAndBold(t *testing.T) {
+	resolve := func(name string) map[string]any {
+		if name == "alice" {
+			return map[string]any{"type": "user", "user_id": "U777"}
+		}
+		return nil
+	}
+	text := "**cc @alice** see @scope/pkg and https://x.io/?u=@bob\n```go\n@Override\nfunc f() {}\n```\nafter ```one @liner```"
+	blocks, unresolved := markdownToRichText(text, resolve)
+	assert.Empty(t, unresolved, "code, package scopes and URL parameters are not mentions")
+
+	elements := blocks[0]["elements"].([]map[string]any)
+	require.Len(t, elements, 3)
+	first := elements[0]["elements"].([]map[string]any)
+	assert.Equal(t, map[string]any{"type": "text", "text": "cc ", "style": map[string]any{"bold": true}}, first[0])
+	assert.Equal(t, map[string]any{"type": "user", "user_id": "U777", "style": map[string]any{"bold": true}}, first[1])
+	assert.Equal(t, "rich_text_preformatted", elements[1]["type"])
+	assert.Equal(t, "@Override\nfunc f() {}", elements[1]["elements"].([]map[string]any)[0]["text"])
+	assert.Equal(t, "rich_text_section", elements[2]["type"])
+
+	_, unresolved = markdownToRichText("```\nunclosed @nobody", resolve)
+	assert.Empty(t, unresolved)
+}
+
+func TestUnitDraftFileUploadsEnabled(t *testing.T) {
+	t.Setenv("SLACK_MCP_DRAFTS_FILE_UPLOAD", "")
+	assert.False(t, draftFileUploadsEnabled())
+	t.Setenv("SLACK_MCP_DRAFTS_FILE_UPLOAD", "true")
+	assert.True(t, draftFileUploadsEnabled())
 }
 
 func TestUnitIsAttachedDraft(t *testing.T) {

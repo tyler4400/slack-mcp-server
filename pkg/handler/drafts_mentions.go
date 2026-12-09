@@ -34,54 +34,70 @@ func isMentionBoundary(line string, at int) bool {
 	}
 	prev := line[at-1]
 	isWordByte := prev >= 'a' && prev <= 'z' || prev >= 'A' && prev <= 'Z' || prev >= '0' && prev <= '9'
-	return !isWordByte && !strings.ContainsRune("._-/+", rune(prev))
+	return !isWordByte && !strings.ContainsRune("._-/+=?&", rune(prev))
 }
 
-// draftMentionResolver resolves "@name" against the cached users (username,
-// then display name) and, failing that, the workspace's user group handles.
-func (ch *ConversationsHandler) draftMentionResolver(ctx context.Context) mentionResolver {
-	users := ch.apiProvider.ProvideUsersMap()
-	var groups []slack.UserGroup
-	groupsLoaded := false
-	return func(name string) map[string]any {
-		if userID := lookupUserByName(users, name); userID != "" {
-			return map[string]any{"type": "user", "user_id": userID}
-		}
-		if !groupsLoaded {
-			groupsLoaded = true
-			groups, _ = ch.apiProvider.Slack().GetUserGroupsContext(ctx)
-		}
-		for _, group := range groups {
-			if group.DateDelete == 0 && strings.EqualFold(group.Handle, name) {
-				return map[string]any{"type": "usergroup", "usergroup_id": group.ID}
-			}
-		}
-		return nil
+// draftMentions resolves "@name" against the cached users and, failing that,
+// the workspace's user group handles. groupsErr is set when the user groups
+// could not be loaded, so callers can tell "unknown" from "lookup failed".
+type draftMentions struct {
+	users     *provider.UsersCache
+	groups    []slack.UserGroup
+	loaded    bool
+	groupsErr error
+	load      func() ([]slack.UserGroup, error)
+}
+
+func (ch *ConversationsHandler) newDraftMentions(ctx context.Context) *draftMentions {
+	return &draftMentions{
+		users: ch.apiProvider.ProvideUsersMap(),
+		load: func() ([]slack.UserGroup, error) {
+			return ch.apiProvider.Slack().GetUserGroupsContext(ctx)
+		},
 	}
 }
 
-// lookupUserByName returns the ID of the one active user whose username or
-// display name equals name (case-insensitive), or "" when none or several match.
+func (m *draftMentions) resolve(name string) map[string]any {
+	if userID := lookupUserByName(m.users, name); userID != "" {
+		return map[string]any{"type": "user", "user_id": userID}
+	}
+	if !m.loaded {
+		m.loaded = true
+		m.groups, m.groupsErr = m.load()
+	}
+	for _, group := range m.groups {
+		if group.DateDelete == 0 && strings.EqualFold(group.Handle, name) {
+			return map[string]any{"type": "usergroup", "usergroup_id": group.ID}
+		}
+	}
+	return nil
+}
+
+// lookupUserByName returns the ID of the one active user whose username equals
+// name, or else whose display name does (case-insensitive). It returns "" when
+// nobody or more than one user matches, so a mention never lands on a guess.
 func lookupUserByName(users *provider.UsersCache, name string) string {
 	if users == nil {
 		return ""
 	}
-	if id, ok := users.UsersInv[name]; ok {
+	unique := func(match func(slack.User) bool) (id string, ambiguous bool) {
+		for userID, user := range users.Users {
+			if user.Deleted || !match(user) {
+				continue
+			}
+			if id != "" && id != userID {
+				return "", true
+			}
+			id = userID
+		}
+		return id, false
+	}
+	id, ambiguous := unique(func(u slack.User) bool { return strings.EqualFold(u.Name, name) })
+	if id != "" || ambiguous {
 		return id
 	}
-	match := ""
-	for id, user := range users.Users {
-		if user.Deleted {
-			continue
-		}
-		if strings.EqualFold(user.Name, name) ||
-			strings.EqualFold(user.Profile.DisplayName, name) ||
-			strings.EqualFold(user.Profile.DisplayNameNormalized, name) {
-			if match != "" && match != id {
-				return ""
-			}
-			match = id
-		}
-	}
-	return match
+	id, _ = unique(func(u slack.User) bool {
+		return strings.EqualFold(u.Profile.DisplayName, name) || strings.EqualFold(u.Profile.DisplayNameNormalized, name)
+	})
+	return id
 }
