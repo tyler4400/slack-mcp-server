@@ -134,7 +134,7 @@ func NewMCPServer(provider *provider.ApiProvider, logger *zap.Logger, enabledToo
 
 	if shouldAddTool(ToolDraftsCreate, enabledTools, "SLACK_MCP_DRAFTS_TOOL") {
 		s.AddTool(mcp.NewTool(ToolDraftsCreate,
-			mcp.WithDescription("Save an UNSENT draft in a Slack channel, DM or thread, for the user to review and send from Slack's Drafts & sent. Nothing is posted. Optional local files are uploaded privately (shared only when the user sends the draft). Text accepts paragraphs, '- ' bullets (indent nested bullets by two spaces), **bold**, `code` and [text](url) links. Needs a browser session (SLACK_MCP_XOXC_TOKEN/SLACK_MCP_XOXD_TOKEN or SLACK_MCP_SESSION_CREDS_COMMAND)."),
+			mcp.WithDescription("Save an UNSENT draft in a Slack channel, DM or thread for the user to review and send; nothing is posted. The draft appears in that conversation's message box (and in Drafts & sent); if the box already holds an unsent draft, possibly text the user is typing, it is left untouched and the new draft goes to Drafts & sent only (see in_message_box in the result). The result has permalink and web_url to open the conversation. Optional local files are uploaded privately (shared only when the user sends the draft). Text accepts paragraphs, '- ' bullets (indent nested bullets by two spaces), **bold**, `code`, [text](url) links and mentions: <@U…>, <!subteam^S…>, <#C…>, @here/@channel, or @name (a Slack username, display name or user group handle; an unknown or ambiguous @name fails without saving). Needs a browser session (SLACK_MCP_XOXC_TOKEN/SLACK_MCP_XOXD_TOKEN or SLACK_MCP_SESSION_CREDS_COMMAND)."),
 			mcp.WithTitleAnnotation("Create Draft"),
 			mcp.WithDestructiveHintAnnotation(false),
 			mcp.WithString("channel_id", mcp.Required(), mcp.Description("Channel or DM ID, or a resolvable name such as #general or @username_dm.")),
@@ -143,13 +143,13 @@ func NewMCPServer(provider *provider.ApiProvider, logger *zap.Logger, enabledToo
 			mcp.WithBoolean("broadcast", mcp.Description("For thread replies: also send to the channel when the user sends it. Default false.")),
 			mcp.WithString("file_paths", mcp.Description("Optional comma-separated absolute paths of local files to attach (5 MB max each). Uploaded privately.")),
 			mcp.WithString("file_ids", mcp.Description("Optional comma-separated IDs of files already in Slack to attach.")),
-			mcp.WithString("replace_draft_id", mcp.Description("Slack keeps one unsent draft per channel. To replace the existing one, pass its ID from drafts_list; it is deleted before the new draft is saved.")),
+			mcp.WithString("replace_draft_id", mcp.Description("Optional ID (from drafts_list) of an unsent draft in this channel to replace; it is deleted before the new draft is saved. Use it only for a draft you created, never for one the user wrote.")),
 		), conversationsHandler.DraftsCreateHandler)
 	}
 
 	if shouldAddTool(ToolDraftsList, enabledTools, "SLACK_MCP_DRAFTS_TOOL") {
 		s.AddTool(mcp.NewTool(ToolDraftsList,
-			mcp.WithDescription("List the user's unsent Slack drafts (ID, channel, thread, text preview, attached file IDs). Needs a browser session."),
+			mcp.WithDescription("List the user's unsent Slack drafts (ID, channel, thread, whether it sits in the message box, text preview, attached file IDs). Needs a browser session."),
 			mcp.WithTitleAnnotation("List Drafts"),
 			mcp.WithReadOnlyHintAnnotation(true),
 			mcp.WithString("channel_id", mcp.Description("Optional channel or DM ID (or #name) to filter on.")),

@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/provider"
+	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestMarkdownToRichText(t *testing.T) {
-	blocks := markdownToRichText("Hi team,\n\n**1. Heading (attached)**\n- first **bold** item\n- see [docs](https://example.com)\n  - nested `code`\n\nClosing line.")
+func TestUnitMarkdownToRichText(t *testing.T) {
+	blocks, unresolved := markdownToRichText("Hi team,\n\n**1. Heading (attached)**\n- first **bold** item\n- see [docs](https://example.com)\n  - nested `code`\n\nClosing line.", nil)
+	require.Empty(t, unresolved)
 	require.Len(t, blocks, 1)
 	elements := blocks[0]["elements"].([]map[string]any)
 	require.Len(t, elements, 4)
@@ -34,15 +37,81 @@ func TestMarkdownToRichText(t *testing.T) {
 	assert.Contains(t, string(raw), `"style":{"code":true}`)
 }
 
-func TestRichTextPreview(t *testing.T) {
+func TestUnitMarkdownToRichTextMentions(t *testing.T) {
+	resolve := func(name string) map[string]any {
+		switch name {
+		case "alice":
+			return map[string]any{"type": "user", "user_id": "U777"}
+		case "oncall":
+			return map[string]any{"type": "usergroup", "usergroup_id": "S42"}
+		}
+		return nil
+	}
+	text := "cc <@U123|bob> <!subteam^S1|@team> <#C9|general> <!here> @alice, @oncall and @here.\n" +
+		"mail a@b.com, `@alice in code`, @nobody."
+	blocks, unresolved := markdownToRichText(text, resolve)
+	assert.Equal(t, []string{"@nobody"}, unresolved)
+
+	section := blocks[0]["elements"].([]map[string]any)[0]["elements"].([]map[string]any)
+	var mentions []map[string]any
+	for _, element := range section {
+		if element["type"] != "text" {
+			mentions = append(mentions, element)
+		}
+	}
+	assert.Equal(t, []map[string]any{
+		{"type": "user", "user_id": "U123"},
+		{"type": "usergroup", "usergroup_id": "S1"},
+		{"type": "channel", "channel_id": "C9"},
+		{"type": "broadcast", "range": "here"},
+		{"type": "user", "user_id": "U777"},
+		{"type": "usergroup", "usergroup_id": "S42"},
+		{"type": "broadcast", "range": "here"},
+	}, mentions)
+	assert.Contains(t, section, map[string]any{"type": "text", "text": "@alice in code", "style": map[string]any{"code": true}}, "code is not parsed")
+
+	raw, err := json.Marshal(blocks)
+	require.NoError(t, err)
+	// Trailing punctuation stays text; e-mail addresses and unknown names stay literal.
+	assert.Contains(t, string(raw), `"text":".\nmail a@b.com, "`)
+	assert.Contains(t, string(raw), `"text":", @nobody."`)
+}
+
+func TestUnitRichTextPreview(t *testing.T) {
 	raw := `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"Hello"},{"type":"link","text":"there","url":"https://x"}]},{"type":"rich_text_list","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"item"}]}]}]}]`
 	var blocks any
 	require.NoError(t, json.Unmarshal([]byte(raw), &blocks))
 	assert.Equal(t, "Hellothere item", richTextPreview(blocks, 100))
 	assert.Equal(t, "Hello…", richTextPreview(blocks, 5))
+
+	withMentions := `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"hi "},{"type":"user","user_id":"U1"},{"type":"text","text":" "},{"type":"broadcast","range":"here"}]}]}]`
+	require.NoError(t, json.Unmarshal([]byte(withMentions), &blocks))
+	assert.Equal(t, "hi <@U1> <!here>", richTextPreview(blocks, 100))
 }
 
-func TestDraftsToolConfig(t *testing.T) {
+func TestUnitLookupUserByName(t *testing.T) {
+	users := &provider.UsersCache{
+		Users: map[string]slack.User{
+			"U1": {ID: "U1", Name: "xunwei.zheng", Profile: slack.UserProfile{DisplayName: "Xunwei"}},
+			"U2": {ID: "U2", Name: "sam.lee", Profile: slack.UserProfile{DisplayName: "Sam"}},
+			"U3": {ID: "U3", Name: "sam.kim", Profile: slack.UserProfile{DisplayName: "Sam"}},
+			"U4": {ID: "U4", Name: "gone", Deleted: true},
+		},
+		UsersInv: map[string]string{"xunwei.zheng": "U1", "sam.lee": "U2", "sam.kim": "U3", "gone": "U4"},
+	}
+	assert.Equal(t, "U1", lookupUserByName(users, "xunwei.zheng"))
+	assert.Equal(t, "U1", lookupUserByName(users, "xunwei"), "display name, case-insensitive")
+	assert.Equal(t, "", lookupUserByName(users, "sam"), "ambiguous display name")
+	assert.Equal(t, "", lookupUserByName(users, "nobody"))
+	assert.Equal(t, "", lookupUserByName(nil, "xunwei"))
+}
+
+func TestUnitIsAttachedDraft(t *testing.T) {
+	assert.True(t, isAttachedDraft(map[string]any{"is_from_composer": false}))
+	assert.False(t, isAttachedDraft(map[string]any{"is_from_composer": true}))
+}
+
+func TestUnitDraftsToolConfig(t *testing.T) {
 	t.Setenv("SLACK_MCP_DRAFTS_TOOL", "")
 	t.Setenv("SLACK_MCP_ENABLED_TOOLS", "")
 	_, err := draftsToolConfig()

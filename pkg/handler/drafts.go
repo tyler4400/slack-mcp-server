@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/korotovsky/slack-mcp-server/pkg/authalert"
 	"github.com/mark3labs/mcp-go/mcp"
 	"go.uber.org/zap"
 )
@@ -115,8 +116,11 @@ func sessionAPICall(ctx context.Context, method string, form url.Values) (map[st
 			return result, nil
 		}
 		slackErr, _ := result["error"].(string)
-		if attempt == 0 && (slackErr == "invalid_auth" || slackErr == "not_authed" || slackErr == "token_revoked") {
-			continue // the desktop session rotated; read it again once
+		if authalert.IsAuthError(slackErr) {
+			if attempt == 0 {
+				continue // the desktop session rotated; read it again once
+			}
+			authalert.Report(slackErr)
 		}
 		return nil, fmt.Errorf("%s failed: %s", method, slackErr)
 	}
@@ -160,24 +164,57 @@ func uploadFilePrivately(ctx context.Context, name string, content []byte) (stri
 
 // ---------- markdown to Slack rich_text ----------
 
-var inlinePattern = regexp.MustCompile(`\*\*(.+?)\*\*|` + "`([^`]+)`" + `|\[([^\]]+)\]\((https?://[^)\s]+)\)`)
+// inlinePattern groups: 1 bold, 2 code, 3-4 link, 5 <@U…>, 6 <!subteam^S…>,
+// 7 <#C…>, 8 <!here|channel|everyone>, 9 bare @name.
+var inlinePattern = regexp.MustCompile(`\*\*(.+?)\*\*|` + "`([^`]+)`" + `|\[([^\]]+)\]\((https?://[^)\s]+)\)` +
+	`|<@([UW][A-Z0-9]+)(?:\|[^>]*)?>` +
+	`|<!subteam\^(S[A-Z0-9]+)(?:\|[^>]*)?>` +
+	`|<#(C[A-Z0-9]+)(?:\|[^>]*)?>` +
+	`|<!(here|channel|everyone)(?:\|[^>]*)?>` +
+	`|@([A-Za-z0-9][A-Za-z0-9._-]*)`)
 
-func inlineElements(line string) []map[string]any {
+// inlineElements converts one line of text. Bare @names that resolve to no
+// user or group stay as plain text and are appended to unresolved.
+func inlineElements(line string, resolve mentionResolver, unresolved *[]string) []map[string]any {
 	var elements []map[string]any
 	last := 0
 	for _, m := range inlinePattern.FindAllStringSubmatchIndex(line, -1) {
+		var element map[string]any
+		end := m[1]
+		switch {
+		case m[2] >= 0:
+			element = map[string]any{"type": "text", "text": line[m[2]:m[3]], "style": map[string]any{"bold": true}}
+		case m[4] >= 0:
+			element = map[string]any{"type": "text", "text": line[m[4]:m[5]], "style": map[string]any{"code": true}}
+		case m[6] >= 0:
+			element = map[string]any{"type": "link", "text": line[m[6]:m[7]], "url": line[m[8]:m[9]]}
+		case m[10] >= 0:
+			element = map[string]any{"type": "user", "user_id": line[m[10]:m[11]]}
+		case m[12] >= 0:
+			element = map[string]any{"type": "usergroup", "usergroup_id": line[m[12]:m[13]]}
+		case m[14] >= 0:
+			element = map[string]any{"type": "channel", "channel_id": line[m[14]:m[15]]}
+		case m[16] >= 0:
+			element = map[string]any{"type": "broadcast", "range": line[m[16]:m[17]]}
+		default:
+			if !isMentionBoundary(line, m[0]) {
+				continue // part of a word, e.g. an e-mail address
+			}
+			// Trailing punctuation ("@alice." at the end of a sentence) is not part of the name.
+			end = m[0] + 1 + len(strings.TrimRight(line[m[18]:m[19]], "._-"))
+			name := line[m[0]+1 : end]
+			if element = mentionFromName(name, resolve); element == nil && unresolved != nil {
+				*unresolved = append(*unresolved, "@"+name)
+			}
+		}
+		if element == nil {
+			continue
+		}
 		if m[0] > last {
 			elements = append(elements, map[string]any{"type": "text", "text": line[last:m[0]]})
 		}
-		switch {
-		case m[2] >= 0:
-			elements = append(elements, map[string]any{"type": "text", "text": line[m[2]:m[3]], "style": map[string]any{"bold": true}})
-		case m[4] >= 0:
-			elements = append(elements, map[string]any{"type": "text", "text": line[m[4]:m[5]], "style": map[string]any{"code": true}})
-		default:
-			elements = append(elements, map[string]any{"type": "link", "text": line[m[6]:m[7]], "url": line[m[8]:m[9]]})
-		}
-		last = m[1]
+		elements = append(elements, element)
+		last = end
 	}
 	if last < len(line) {
 		elements = append(elements, map[string]any{"type": "text", "text": line[last:]})
@@ -188,8 +225,11 @@ func inlineElements(line string) []map[string]any {
 var bulletPattern = regexp.MustCompile(`^(\s*)[-*•]\s+(.*)$`)
 
 // markdownToRichText converts a small markdown subset (paragraphs, "- " bullets
-// with two-space indents, **bold**, `code`, [text](url)) to one rich_text block.
-func markdownToRichText(markdown string) []map[string]any {
+// with two-space indents, **bold**, `code`, [text](url)) and Slack mentions
+// (<@U…>, <!subteam^S…>, <#C…>, <!here>, bare @name) to one rich_text block.
+// It also returns the bare @names that resolve did not recognize.
+func markdownToRichText(markdown string, resolve mentionResolver) ([]map[string]any, []string) {
+	var unresolved []string
 	var blocks []map[string]any
 	var section []map[string]any
 	var list []map[string]any
@@ -238,7 +278,7 @@ func markdownToRichText(markdown string) []map[string]any {
 				flushList()
 				listIndent = indent
 			}
-			list = append(list, map[string]any{"type": "rich_text_section", "elements": inlineElements(m[2])})
+			list = append(list, map[string]any{"type": "rich_text_section", "elements": inlineElements(m[2], resolve, &unresolved)})
 			continue
 		}
 		if strings.TrimSpace(line) == "" {
@@ -255,7 +295,7 @@ func markdownToRichText(markdown string) []map[string]any {
 		if len(section) > 0 {
 			appendText("\n")
 		}
-		for _, element := range inlineElements(line) {
+		for _, element := range inlineElements(line, resolve, &unresolved) {
 			if element["type"] == "text" && element["style"] == nil {
 				appendText(element["text"].(string))
 			} else {
@@ -265,7 +305,7 @@ func markdownToRichText(markdown string) []map[string]any {
 	}
 	flushList()
 	flushSection()
-	return []map[string]any{{"type": "rich_text", "elements": blocks}}
+	return []map[string]any{{"type": "rich_text", "elements": blocks}}, unresolved
 }
 
 func richTextPreview(blocks any, limit int) string {
@@ -280,6 +320,17 @@ func richTextPreview(blocks any, limit int) string {
 		case map[string]any:
 			if text, ok := v["text"].(string); ok && (v["type"] == "text" || v["type"] == "link") {
 				b.WriteString(text)
+			}
+			// Mentions show as Slack's own markup so a caller can check them.
+			switch v["type"] {
+			case "user":
+				fmt.Fprintf(&b, "<@%v>", v["user_id"])
+			case "usergroup":
+				fmt.Fprintf(&b, "<!subteam^%v>", v["usergroup_id"])
+			case "channel":
+				fmt.Fprintf(&b, "<#%v>", v["channel_id"])
+			case "broadcast":
+				fmt.Fprintf(&b, "<!%v>", v["range"])
 			}
 			if elements, ok := v["elements"]; ok {
 				walk(elements)
@@ -347,15 +398,22 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 	if threadTS != "" && !strings.Contains(threadTS, ".") {
 		return nil, errors.New("thread_ts must be a valid timestamp in format 1234567890.123456")
 	}
+	blocks, unresolved := markdownToRichText(text, ch.draftMentionResolver(ctx))
+	if len(unresolved) > 0 {
+		return nil, fmt.Errorf("unknown or ambiguous mentions: %s. Use <@U…> or <!subteam^S…>, the exact Slack username, or drop the @; nothing was saved", strings.Join(unresolved, ", "))
+	}
 
-	// Slack keeps one unsent draft per channel (attached_draft_exists). Check
-	// before uploading anything, and replace only the draft named explicitly.
+	// Each message box (a channel, or one thread) holds at most one attached
+	// draft; Slack answers attached_draft_exists for a second one. That draft
+	// may be text the user is typing, so it is never overwritten unless
+	// replace_draft_id names it: the new draft goes to Drafts & sent instead.
 	replaceID := strings.TrimSpace(request.GetString("replace_draft_id", ""))
 	existing, err := listActiveDrafts(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var replace map[string]any
+	messageBoxTaken := false
 	for _, draft := range existing {
 		channelID, draftThread := draftDestination(draft)
 		if channelID != channel {
@@ -365,8 +423,8 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 			replace = draft
 			continue
 		}
-		if threadTS == "" && draftThread == "" && replaceID == "" {
-			return nil, fmt.Errorf("channel %s already has an unsent draft %v (%q); pass replace_draft_id to replace it", channel, draft["id"], richTextPreview(draft["blocks"], 80))
+		if draftThread == threadTS && isAttachedDraft(draft) {
+			messageBoxTaken = true
 		}
 	}
 	if replaceID != "" && replace == nil {
@@ -427,21 +485,30 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 		destination["thread_ts"] = threadTS
 		destination["broadcast"] = request.GetBool("broadcast", false)
 	}
-	blocksJSON, _ := json.Marshal(markdownToRichText(text))
+	blocksJSON, _ := json.Marshal(blocks)
 	if fileIDs == nil {
 		fileIDs = []string{}
 	}
 	fileIDsJSON, _ := json.Marshal(fileIDs)
 	destinationsJSON, _ := json.Marshal([]map[string]any{destination})
 
-	result, err := sessionAPICall(ctx, "drafts.create", url.Values{
-		"client_msg_id":    {uuid.NewString()},
-		"blocks":           {string(blocksJSON)},
-		"file_ids":         {string(fileIDsJSON)},
-		"destinations":     {string(destinationsJSON)},
-		"is_from_composer": {"false"},
-		"date_scheduled":   {"0"},
-	})
+	create := func(inMessageBox bool) (map[string]any, error) {
+		return sessionAPICall(ctx, "drafts.create", url.Values{
+			"client_msg_id":    {uuid.NewString()},
+			"blocks":           {string(blocksJSON)},
+			"file_ids":         {string(fileIDsJSON)},
+			"destinations":     {string(destinationsJSON)},
+			"is_from_composer": {strconv.FormatBool(!inMessageBox)},
+			"date_scheduled":   {"0"},
+		})
+	}
+	inMessageBox := !messageBoxTaken
+	result, err := create(inMessageBox)
+	if err != nil && inMessageBox && strings.Contains(err.Error(), "attached_draft_exists") {
+		// The user started typing there after drafts.list ran.
+		inMessageBox = false
+		result, err = create(false)
+	}
 	if err != nil {
 		ch.logger.Error("drafts.create failed", zap.String("channel", channel), zap.Error(err))
 		if len(fileIDs) > 0 {
@@ -450,15 +517,23 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 		return nil, err
 	}
 	draft, _ := result["draft"].(map[string]any)
+	status := "Saved as an unsent draft in the conversation's message box (also listed in Drafts & sent). Nothing was posted; the user reviews and sends it."
+	if !inMessageBox {
+		status = "The conversation's message box already holds an unsent draft (possibly text the user is typing), so it was left untouched and this draft was saved to Drafts & sent only. Nothing was posted."
+	}
+	permalink, webURL := ch.draftLinks(channel, threadTS)
 	out, err := json.Marshal(map[string]any{
 		"replaced_draft": replaceID,
 		"draft_id":       draft["id"],
 		"channel_id":     channel,
 		"thread_ts":      threadTS,
+		"in_message_box": inMessageBox,
+		"permalink":      permalink,
+		"web_url":        webURL,
 		"file_ids":       fileIDs,
 		"uploaded_files": uploads,
 		"preview":        richTextPreview(draft["blocks"], 160),
-		"status":         "Saved as an unsent draft. Review and send it from Slack's Drafts & sent.",
+		"status":         status,
 	})
 	if err != nil {
 		return nil, err
@@ -481,6 +556,31 @@ func listActiveDrafts(ctx context.Context) ([]map[string]any, error) {
 		drafts = append(drafts, draft)
 	}
 	return drafts, nil
+}
+
+// isAttachedDraft reports whether the draft sits in a message box. Drafts
+// saved with "Save as draft" or scheduled ones come from the composer
+// (is_from_composer=true) and only appear in Drafts & sent.
+func isAttachedDraft(draft map[string]any) bool {
+	fromComposer, _ := draft["is_from_composer"].(bool)
+	return !fromComposer
+}
+
+// draftLinks returns the conversation's permalink and the matching web client
+// URL, which opens the thread panel directly. Both are empty when the
+// workspace URL is unknown.
+func (ch *ConversationsHandler) draftLinks(channel, threadTS string) (permalink, webURL string) {
+	auth, err := ch.apiProvider.Slack().AuthTest()
+	if err != nil || auth == nil || auth.URL == "" {
+		return "", ""
+	}
+	permalink = strings.TrimSuffix(auth.URL, "/") + "/archives/" + channel
+	webURL = "https://app.slack.com/client/" + auth.TeamID + "/" + channel
+	if threadTS != "" {
+		permalink += "/p" + strings.Replace(threadTS, ".", "", 1)
+		webURL += "/thread/" + channel + "-" + threadTS
+	}
+	return permalink, webURL
 }
 
 func draftDestination(draft map[string]any) (channelID, threadTS string) {
@@ -521,7 +621,7 @@ func (ch *ConversationsHandler) DraftsListHandler(ctx context.Context, request m
 	if err != nil {
 		return nil, err
 	}
-	var rows []map[string]any
+	rows := []map[string]any{}
 	for _, draft := range drafts {
 		channelID, threadTS := draftDestination(draft)
 		if filter != "" && channelID != filter {
@@ -534,12 +634,13 @@ func (ch *ConversationsHandler) DraftsListHandler(ctx context.Context, request m
 			}
 		}
 		rows = append(rows, map[string]any{
-			"draft_id":     draft["id"],
-			"channel_id":   channelID,
-			"thread_ts":    threadTS,
-			"preview":      richTextPreview(draft["blocks"], 160),
-			"file_ids":     draft["file_ids"],
-			"last_updated": updated,
+			"draft_id":       draft["id"],
+			"channel_id":     channelID,
+			"thread_ts":      threadTS,
+			"in_message_box": isAttachedDraft(draft),
+			"preview":        richTextPreview(draft["blocks"], 160),
+			"file_ids":       draft["file_ids"],
+			"last_updated":   updated,
 		})
 	}
 	out, err := json.Marshal(map[string]any{"drafts": rows, "count": len(rows)})
