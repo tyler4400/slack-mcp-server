@@ -1,0 +1,106 @@
+#!/bin/zsh
+# Store a fresh Slack browser session (xoxc token + d cookie) for the
+# LaunchAgent: check it with auth.test, save it in the login keychain and
+# restart the service. Neither value is echoed or passed on a command line.
+set -euo pipefail
+
+SERVICE=slack-mcp-server
+LABEL=local.slack-mcp-server
+ENV_FILE="${SLACK_MCP_ENV_FILE:-$HOME/.config/slack-mcp-server/env}"
+
+steps() {
+  cat <<'EOF'
+How to get a fresh session (Chrome, web Slack):
+  1. Open https://app.slack.com and sign in to the workspace.
+  2. Open DevTools (Option-Command-I) > Console and run
+       Object.values(JSON.parse(localStorage.localConfig_v2).teams).map(t => [t.name, t.token])
+     Copy the xoxc-... value of your workspace. (Chrome may first ask you to
+     type "allow pasting" before it accepts pasted code.)
+  3. DevTools > Application > Storage > Cookies > https://app.slack.com:
+     copy the Value of the cookie named "d" (it starts with xoxd-). It is
+     HttpOnly, so the Console cannot read it.
+  4. Paste both below. Signing out of Slack in that browser ends the session.
+
+EOF
+}
+
+usage() {
+  cat <<'EOF'
+Usage: slack-mcp-token-update          paste a new session and restart the service
+       slack-mcp-token-update --check  test the session stored in the keychain
+
+EOF
+  steps
+}
+
+die() { echo "error: $*" >&2; exit 1 }
+
+# auth_test XOXC XOXD -> prints "user team" on success
+auth_test() {
+  local reply
+  reply=$(curl -sS --max-time 15 https://slack.com/api/auth.test \
+    -H @<(printf 'Cookie: d=%s\n' "$2") \
+    --data-urlencode "token@"<(printf '%s' "$1")) || return 1
+  python3 -c '
+import json, sys
+r = json.loads(sys.argv[1])
+if not r.get("ok"):
+    sys.exit("Slack says: " + str(r.get("error")))
+print(r["user"], "@", r["team"])
+' "$reply"
+}
+
+secret() { security find-generic-password -s "$SERVICE" -a "$1" -w 2>/dev/null }
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --check)
+    xoxc=$(secret xoxc) || die "no session in the keychain"
+    xoxd=$(secret xoxd) || die "no session in the keychain"
+    echo "Keychain session works for: $(auth_test "$xoxc" "$xoxd")"
+    exit 0 ;;
+  "") ;;
+  *) usage; exit 2 ;;
+esac
+
+steps
+read -rs "xoxc?xoxc token (hidden): "; echo
+read -rs "xoxd?d cookie (hidden): "; echo
+xoxc="${xoxc//[[:space:]]/}"
+xoxd="${xoxd//[[:space:]]/}"
+[[ $xoxc == xoxc-* ]] || die "the token must start with xoxc-"
+[[ $xoxd == xoxd-* ]] || die "the d cookie must start with xoxd-"
+[[ $xoxc$xoxd != *[^A-Za-z0-9%._-]* ]] || die "unexpected characters; copy the values again"
+
+# Check before saving, so a bad paste never replaces a working session.
+who=$(auth_test "$xoxc" "$xoxd") || die "Slack did not accept this session; nothing was changed"
+echo "Signed in as $who"
+
+# security -i reads the commands from stdin, keeping the values out of ps.
+security -i <<EOF
+add-generic-password -U -s $SERVICE -a xoxc -w $xoxc
+add-generic-password -U -s $SERVICE -a xoxd -w $xoxd
+EOF
+rm -f "$HOME/Library/Caches/slack-mcp-server/last-auth-alert"
+echo "Saved to the login keychain (service $SERVICE)."
+
+plist=$HOME/Library/LaunchAgents/$LABEL.plist
+if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+  launchctl kickstart -k "gui/$(id -u)/$LABEL"
+elif [[ -f $plist ]]; then
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+else
+  echo "The LaunchAgent is not installed; run scripts/macos/install.sh from the repository."
+  exit 0
+fi
+
+port=13080
+[[ -f $ENV_FILE ]] && port=$(source "$ENV_FILE" && echo "${SLACK_MCP_PORT:-13080}")
+for _ in {1..30}; do
+  if nc -z 127.0.0.1 "$port" 2>/dev/null; then
+    echo "Service restarted and listening on 127.0.0.1:$port."
+    exit 0
+  fi
+  sleep 1
+done
+die "the service did not come up; see ~/Library/Logs/slack-mcp-server.log"

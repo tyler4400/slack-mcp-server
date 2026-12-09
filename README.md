@@ -237,21 +237,21 @@ Clear all completed saved items from the "Save for Later" panel. This is a bulk 
 - **Parameters:** None.
 
 ### 19. drafts_create
-Save an **unsent** draft in a channel, DM or thread. Nothing is posted: the user reviews and sends it from Slack's "Drafts & sent". Optional local files are uploaded privately and only shared when the user sends the draft. Disabled unless `SLACK_MCP_DRAFTS_TOOL` is set or the tool is listed in `SLACK_MCP_ENABLED_TOOLS`.
+Save an **unsent** draft in a channel, DM or thread. Nothing is posted: the draft appears in that conversation's message box (and in Slack's "Drafts & sent"), and the user reviews and sends it. A message box holds one unsent draft, which may be text the user is typing; when it is taken, the new draft goes to "Drafts & sent" only and `in_message_box` in the result is `false`. The result also carries `permalink` and `web_url` for the conversation. Optional local files are uploaded privately and only shared when the user sends the draft. Disabled unless `SLACK_MCP_DRAFTS_TOOL` is set or the tool is listed in `SLACK_MCP_ENABLED_TOOLS`.
 
 > **Note:** Slack only serves drafts to browser session tokens (`xoxc`/`xoxd`). With `SLACK_MCP_XOXC_TOKEN`/`SLACK_MCP_XOXD_TOKEN` this works as is. With an OAuth token, set `SLACK_MCP_SESSION_CREDS_COMMAND` to a command that prints `{"xoxc": "...", "d": "..."}`.
 
 - **Parameters:**
   - `channel_id` (string, required): Channel or DM ID, or `#name` / `@username_dm`.
-  - `text` (string, required): Paragraphs, `- ` bullets (two-space indent for nesting), `**bold**`, `` `code` `` and `[text](url)` links, converted to Slack rich text.
+  - `text` (string, required): Paragraphs, `- ` bullets (two-space indent for nesting), `**bold**`, `` `code` ``, `[text](url)` links and mentions, converted to Slack rich text. Mentions: `<@U…>`, `<!subteam^S…>`, `<#C…>`, `@here`/`@channel`, or `@name` (username, display name or user group handle). An unknown or ambiguous `@name` fails without saving.
   - `thread_ts` (string, optional): Parent message timestamp, to draft a thread reply.
   - `broadcast` (boolean, optional): For thread replies, also send to the channel.
   - `file_paths` (string, optional): Comma-separated absolute paths of local files to attach (5 MB max each).
   - `file_ids` (string, optional): Comma-separated IDs of files already in Slack.
-  - `replace_draft_id` (string, optional): Slack keeps one unsent draft per channel; pass the existing draft's ID (from `drafts_list`) to replace it.
+  - `replace_draft_id` (string, optional): ID (from `drafts_list`) of an unsent draft in this channel to replace. Use it only for a draft the agent created, never for one the user wrote.
 
 ### 20. drafts_list
-List the user's unsent drafts: ID, channel, thread, text preview and attached file IDs. Same session requirement as `drafts_create`.
+List the user's unsent drafts: ID, channel, thread, whether it sits in the message box, text preview and attached file IDs. Same session requirement as `drafts_create`.
 
 - **Parameters:**
   - `channel_id` (string, optional): Only list drafts for this channel or DM.
@@ -295,6 +295,7 @@ Fetches a CSV directory of all users in the workspace.
 - [Authentication Setup](docs/01-authentication-setup.md)
 - [Installation](docs/02-installation.md)
 - [Configuration and Usage](docs/03-configuration-and-usage.md)
+- [macOS: one shared server as a LaunchAgent](docs/04-macos-launchagent.md)
 
 ### Environment Variables (Quick Reference)
 
@@ -320,6 +321,7 @@ Fetches a CSV directory of all users in the workspace.
 | `SLACK_MCP_ATTACHMENT_TOOL`      | No        | `nil`                     | Enable the `attachment_get_data` tool by setting to `true`, `1`, or `yes`. Does not support channel-level restrictions. If empty, the tool is only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
 | `SLACK_MCP_DRAFTS_TOOL`          | No        | `nil`                     | Enable `drafts_create`, `drafts_list` and `drafts_delete` with `true`, or a comma-separated channel ID allowlist for `drafts_create`. If empty, the tools are only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
 | `SLACK_MCP_SESSION_CREDS_COMMAND` | No       | `nil`                     | For the drafts tools when the server runs with an OAuth token: a command that prints `{"xoxc": "...", "d": "..."}` for a signed-in browser session. Not needed with `SLACK_MCP_XOXC_TOKEN`/`SLACK_MCP_XOXD_TOKEN`. |
+| `SLACK_MCP_AUTH_ALERT_COMMAND`  | No        | `nil`                     | Executable run with the Slack error code (`invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive`) when Slack rejects the session, at most once per 30 minutes, e.g. to show a desktop notification. See [docs/04-macos-launchagent.md](docs/04-macos-launchagent.md). |
 | `SLACK_MCP_MARK_TOOL`             | No        | `nil`                     | Enable the `conversations_mark` tool by setting to `true` or `1`. Disabled by default to prevent accidental marking of messages as read.                                                                                                                                                  |
 | `SLACK_MCP_USERS_CACHE`           | No        | `~/Library/Caches/slack-mcp-server/users_cache.json` (macOS)<br>`~/.cache/slack-mcp-server/users_cache.json` (Linux)<br>`%LocalAppData%/slack-mcp-server/users_cache.json` (Windows) | Path to the users cache file. Used to cache Slack user information to avoid repeated API calls on startup. |
 | `SLACK_MCP_CHANNELS_CACHE`        | No        | `~/Library/Caches/slack-mcp-server/channels_cache_v2.json` (macOS)<br>`~/.cache/slack-mcp-server/channels_cache_v2.json` (Linux)<br>`%LocalAppData%/slack-mcp-server/channels_cache_v2.json` (Windows) | Path to the channels cache file. Used to cache Slack channel information to avoid repeated API calls on startup. |

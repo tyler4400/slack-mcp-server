@@ -1,0 +1,32 @@
+#!/bin/zsh
+# Started by the LaunchAgent. Reads the Slack browser session and the API key
+# from the login keychain, loads the non-secret settings from the env file and
+# runs the server over HTTP on localhost. Secrets never touch a file.
+set -u
+
+SERVICE=slack-mcp-server
+ENV_FILE="${SLACK_MCP_ENV_FILE:-$HOME/.config/slack-mcp-server/env}"
+
+secret() { security find-generic-password -s "$SERVICE" -a "$1" -w 2>/dev/null }
+
+if [[ -f $ENV_FILE ]]; then
+  set -a
+  source "$ENV_FILE"
+  set +a
+fi
+
+export SLACK_MCP_XOXC_TOKEN="$(secret xoxc)"
+export SLACK_MCP_XOXD_TOKEN="$(secret xoxd)"
+export SLACK_MCP_API_KEY="$(secret api-key)"
+
+if [[ -z $SLACK_MCP_XOXC_TOKEN || -z $SLACK_MCP_XOXD_TOKEN ]]; then
+  echo "$(date '+%F %T') no Slack session in the keychain; run slack-mcp-token-update" >&2
+  [[ -n ${SLACK_MCP_AUTH_ALERT_COMMAND:-} ]] && "$SLACK_MCP_AUTH_ALERT_COMMAND" missing_session
+  exit 78 # EX_CONFIG; launchd tries again after ThrottleInterval
+fi
+if [[ -z $SLACK_MCP_API_KEY ]]; then
+  echo "$(date '+%F %T') no API key in the keychain; run install.sh again" >&2
+  exit 78
+fi
+
+exec "${SLACK_MCP_BINARY:-$HOME/.local/bin/slack-mcp-server}" --transport http
