@@ -467,13 +467,16 @@ func (ch *ConversationsHandler) DraftsCreateHandler(ctx context.Context, request
 	blocks, unresolved := markdownToRichText(text, mentions.resolve)
 	if len(unresolved) > 0 {
 		names := strings.Join(unresolved, ", ")
+		if len(mentions.ambiguous) > 0 {
+			return nil, fmt.Errorf("mentions %s match more than one user: use <@U…> for the person you mean (users_search shows their IDs). Unresolved: %s; nothing was saved", strings.Join(mentions.ambiguous, ", "), names)
+		}
 		if ready, _ := ch.apiProvider.IsReady(); !ready {
 			return nil, fmt.Errorf("could not check mentions %s: the Slack user cache is still loading. Retry in a few seconds or use <@U…>; nothing was saved", names)
 		}
 		if mentions.groupsErr != nil {
 			return nil, fmt.Errorf("could not check mentions %s: user groups lookup failed (%v). Use <@U…> or <!subteam^S…>; nothing was saved", names, mentions.groupsErr)
 		}
-		return nil, fmt.Errorf("unknown or ambiguous mentions: %s. Use <@U…> or <!subteam^S…>, the exact Slack username, put non-mention @ text in `code`, or drop the @; nothing was saved", names)
+		return nil, fmt.Errorf("unknown mentions: %s. Use <@U…> or <!subteam^S…>, the exact Slack username, put non-mention @ text in `code`, or drop the @; nothing was saved", names)
 	}
 
 	// Each message box (a channel, or one thread) holds at most one attached

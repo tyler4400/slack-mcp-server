@@ -200,6 +200,8 @@ func newUsersWatcher(p *provider.ApiProvider, once *sync.Once, logger *zap.Logge
 				)
 			})
 		}
+
+		go p.KeepUsersFresh(context.Background())
 	}
 }
 

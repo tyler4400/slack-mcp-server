@@ -617,3 +617,18 @@ func TestEmptyCacheFileTreatedAsMiss(t *testing.T) {
 	assert.True(t, isCacheMiss,
 		"empty cache file should be treated as cache miss, not valid data")
 }
+
+// TestUnitUsersCacheExpired covers the check KeepUsersFresh runs every hour.
+func TestUnitUsersCacheExpired(t *testing.T) {
+	cacheFile := filepath.Join(t.TempDir(), "users_cache.json")
+	ap := &ApiProvider{usersCachePath: cacheFile, cacheTTL: time.Hour}
+
+	assert.True(t, ap.usersCacheExpired(), "no cache file yet")
+
+	require.NoError(t, os.WriteFile(cacheFile, []byte(`[]`), 0600))
+	assert.False(t, ap.usersCacheExpired(), "just written")
+
+	old := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(cacheFile, old, old))
+	assert.True(t, ap.usersCacheExpired(), "older than the TTL")
+}

@@ -951,6 +951,36 @@ func (ap *ApiProvider) spawnBackgroundUsersRefresh() {
 	}()
 }
 
+// KeepUsersFresh refetches users in the background whenever the users cache
+// file is older than the cache TTL, checking hourly until ctx ends. Without it
+// a long-running server keeps the list it loaded at startup, and people who
+// joined or changed their name since then cannot be resolved. A TTL of 0 means
+// cache forever, so nothing is refetched.
+func (ap *ApiProvider) KeepUsersFresh(ctx context.Context) {
+	if ap.cacheTTL <= 0 {
+		return
+	}
+	ticker := time.NewTicker(min(ap.cacheTTL, time.Hour))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ap.usersCacheExpired() {
+				ap.spawnBackgroundUsersRefresh()
+			}
+		}
+	}
+}
+
+// usersCacheExpired reports whether the users were last fetched more than the
+// cache TTL ago; every successful fetch rewrites the cache file.
+func (ap *ApiProvider) usersCacheExpired() bool {
+	info, err := os.Stat(ap.usersCachePath)
+	return err != nil || time.Since(info.ModTime()) > ap.cacheTTL
+}
+
 // fetchAndStoreUsers fetches all users from the Slack API and updates the snapshot and cache file.
 // Serialized by fetchUsersMu to prevent concurrent fetches from racing on snapshot/file writes.
 func (ap *ApiProvider) fetchAndStoreUsers(ctx context.Context) error {

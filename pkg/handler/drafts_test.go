@@ -99,18 +99,46 @@ func TestUnitLookupUserByName(t *testing.T) {
 		},
 		UsersInv: map[string]string{"xunwei.zheng": "U1", "sam.lee": "U2", "sam.kim": "U3", "gone": "U4"},
 	}
-	assert.Equal(t, "U1", lookupUserByName(users, "xunwei.zheng"))
-	assert.Equal(t, "U1", lookupUserByName(users, "Xunwei.Zheng"), "username, case-insensitive")
-	assert.Equal(t, "U1", lookupUserByName(users, "xunwei"), "display name, case-insensitive")
-	assert.Equal(t, "", lookupUserByName(users, "sam"), "ambiguous display name")
-	assert.Equal(t, "", lookupUserByName(users, "gone"), "deleted users never match")
-	assert.Equal(t, "", lookupUserByName(users, "nobody"))
-	assert.Equal(t, "", lookupUserByName(nil, "xunwei"))
+	lookup := func(users *provider.UsersCache, name string) string {
+		id, _ := lookupUserByName(users, name)
+		return id
+	}
+	assert.Equal(t, "U1", lookup(users, "xunwei.zheng"))
+	assert.Equal(t, "U1", lookup(users, "Xunwei.Zheng"), "username, case-insensitive")
+	assert.Equal(t, "U1", lookup(users, "xunwei"), "display name, case-insensitive")
+	assert.Equal(t, "", lookup(users, "gone"), "deleted users never match")
+	assert.Equal(t, "", lookup(nil, "xunwei"))
+
+	id, ambiguous := lookupUserByName(users, "sam")
+	assert.Equal(t, "", id)
+	assert.True(t, ambiguous, "two people show as Sam")
+	_, ambiguous = lookupUserByName(users, "nobody")
+	assert.False(t, ambiguous, "unknown is not ambiguous")
 
 	// A username beats someone else's identical display name.
 	users.Users["U5"] = slack.User{ID: "U5", Name: "bob", Profile: slack.UserProfile{DisplayName: "robert"}}
 	users.Users["U6"] = slack.User{ID: "U6", Name: "robert"}
-	assert.Equal(t, "U6", lookupUserByName(users, "robert"))
+	assert.Equal(t, "U6", lookup(users, "robert"))
+}
+
+func TestUnitDraftMentionsAmbiguousUserSkipsGroups(t *testing.T) {
+	groupsLoaded := false
+	mentions := &draftMentions{
+		users: &provider.UsersCache{Users: map[string]slack.User{
+			"U2": {ID: "U2", Name: "sam.lee", Profile: slack.UserProfile{DisplayName: "Sam"}},
+			"U3": {ID: "U3", Name: "sam.kim", Profile: slack.UserProfile{DisplayName: "Sam"}},
+		}},
+		load: func() ([]slack.UserGroup, error) {
+			groupsLoaded = true
+			return []slack.UserGroup{{ID: "S1", Handle: "sam"}, {ID: "S2", Handle: "ops"}}, nil
+		},
+	}
+	assert.Nil(t, mentions.resolve("sam"), "two users named Sam: neither them nor the @sam group")
+	assert.Equal(t, []string{"@sam"}, mentions.ambiguous)
+	assert.False(t, groupsLoaded)
+
+	assert.Equal(t, map[string]any{"type": "usergroup", "usergroup_id": "S2"}, mentions.resolve("ops"))
+	assert.Equal(t, []string{"@sam"}, mentions.ambiguous)
 }
 
 func TestUnitMarkdownToRichTextCodeAndBold(t *testing.T) {

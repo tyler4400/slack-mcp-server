@@ -39,12 +39,14 @@ func isMentionBoundary(line string, at int) bool {
 
 // draftMentions resolves "@name" against the cached users and, failing that,
 // the workspace's user group handles. groupsErr is set when the user groups
-// could not be loaded, so callers can tell "unknown" from "lookup failed".
+// could not be loaded, and ambiguous lists names several users answer to, so
+// callers can tell "unknown" from "lookup failed" and "which one?".
 type draftMentions struct {
 	users     *provider.UsersCache
 	groups    []slack.UserGroup
 	loaded    bool
 	groupsErr error
+	ambiguous []string
 	load      func() ([]slack.UserGroup, error)
 }
 
@@ -58,8 +60,15 @@ func (ch *ConversationsHandler) newDraftMentions(ctx context.Context) *draftMent
 }
 
 func (m *draftMentions) resolve(name string) map[string]any {
-	if userID := lookupUserByName(m.users, name); userID != "" {
+	userID, ambiguous := lookupUserByName(m.users, name)
+	if userID != "" {
 		return map[string]any{"type": "user", "user_id": userID}
+	}
+	if ambiguous {
+		// The writer meant one of these people; a user group that happens to
+		// share the handle would notify a whole team instead.
+		m.ambiguous = append(m.ambiguous, "@"+name)
+		return nil
 	}
 	if !m.loaded {
 		m.loaded = true
@@ -75,10 +84,11 @@ func (m *draftMentions) resolve(name string) map[string]any {
 
 // lookupUserByName returns the ID of the one active user whose username equals
 // name, or else whose display name does (case-insensitive). It returns "" when
-// nobody or more than one user matches, so a mention never lands on a guess.
-func lookupUserByName(users *provider.UsersCache, name string) string {
+// nobody matches, and "" with ambiguous set when more than one user does, so a
+// mention never lands on a guess.
+func lookupUserByName(users *provider.UsersCache, name string) (id string, ambiguous bool) {
 	if users == nil {
-		return ""
+		return "", false
 	}
 	unique := func(match func(slack.User) bool) (id string, ambiguous bool) {
 		for userID, user := range users.Users {
@@ -92,12 +102,10 @@ func lookupUserByName(users *provider.UsersCache, name string) string {
 		}
 		return id, false
 	}
-	id, ambiguous := unique(func(u slack.User) bool { return strings.EqualFold(u.Name, name) })
-	if id != "" || ambiguous {
-		return id
+	if id, ambiguous = unique(func(u slack.User) bool { return strings.EqualFold(u.Name, name) }); id != "" || ambiguous {
+		return id, ambiguous
 	}
-	id, _ = unique(func(u slack.User) bool {
+	return unique(func(u slack.User) bool {
 		return strings.EqualFold(u.Profile.DisplayName, name) || strings.EqualFold(u.Profile.DisplayNameNormalized, name)
 	})
-	return id
 }
