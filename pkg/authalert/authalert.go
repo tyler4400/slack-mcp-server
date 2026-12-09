@@ -10,6 +10,7 @@ package authalert
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -57,20 +58,57 @@ func Report(code string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, command, code).Run()
+	cmd := exec.CommandContext(ctx, command, code)
+	cmd.Env = withoutSecrets(os.Environ())
+	cmd.Stdout = os.Stderr // the server's stdout may carry the stdio protocol
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "authalert: %s %s: %v\n", command, code, err)
+	}
 }
 
-// CheckResponse looks at the start of a Slack Web API response for an
-// authentication error and reports it. The body stays readable for the caller.
+// withoutSecrets drops the Slack session and API key from the alert command's
+// environment; it only needs the error code.
+func withoutSecrets(env []string) []string {
+	kept := env[:0:0]
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "SLACK_MCP_XOXC_TOKEN", "SLACK_MCP_XOXD_TOKEN", "SLACK_MCP_XOXP_TOKEN", "SLACK_MCP_XOXB_TOKEN",
+			"SLACK_MCP_API_KEY", "SLACK_MCP_SSE_API_KEY":
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
+// CheckResponse looks at the start of a Slack API response (Web API and edge
+// API) for an authentication error and reports it. The body stays readable
+// for the caller, read errors included.
 func CheckResponse(resp *http.Response) {
-	if resp == nil || resp.Body == nil || resp.Request == nil || !strings.Contains(resp.Request.URL.Path, "/api/") {
+	if resp == nil || resp.Body == nil || resp.Request == nil || resp.Request.URL == nil {
 		return
 	}
-	// Error replies are tiny ({"ok":false,"error":"invalid_auth"}), so the
+	host := resp.Request.URL.Hostname()
+	if host != "slack.com" && !strings.HasSuffix(host, ".slack.com") {
+		return
+	}
+	if resp.Header.Get("Content-Encoding") != "" {
+		return // still compressed: the transport did not decode it, so skip rather than misread
+	}
+	// Error replies are small ({"ok":false,"error":"invalid_auth"}), so the
 	// first bytes are enough and large successful payloads are not buffered.
-	head := make([]byte, 256)
-	n, _ := io.ReadFull(resp.Body, head)
+	head := make([]byte, 1024)
+	n, err := io.ReadFull(resp.Body, head)
 	head = head[:n]
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(head), errReader{err}), resp.Body}
+		return
+	}
 	resp.Body = struct {
 		io.Reader
 		io.Closer
@@ -86,6 +124,11 @@ func CheckResponse(resp *http.Response) {
 		}
 	}
 }
+
+// errReader hands a read error back to the caller after the peeked bytes.
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
 // reset clears the rate limit; tests use it.
 func reset() {

@@ -39,8 +39,9 @@ func calls(t *testing.T, path string) []string {
 
 func slackResponse(path, body string) *http.Response {
 	return &http.Response{
+		Header:  http.Header{},
 		Body:    io.NopCloser(strings.NewReader(body)),
-		Request: &http.Request{URL: &url.URL{Path: path}},
+		Request: &http.Request{URL: &url.URL{Scheme: "https", Host: "slack.com", Path: path}},
 	}
 }
 
@@ -61,10 +62,15 @@ func TestUnitCheckResponseReportsAuthErrorOnce(t *testing.T) {
 func TestUnitCheckResponseIgnoresOtherReplies(t *testing.T) {
 	out := alertScript(t)
 	long := `{"ok":true,"messages":[` + strings.Repeat(`{"text":"x"},`, 100) + `{"text":"invalid_auth"}]}`
+	gzipped := slackResponse("/api/users.list", `{"ok":false,"error":"invalid_auth"}`)
+	gzipped.Header.Set("Content-Encoding", "gzip")
+	elsewhere := slackResponse("/api/x", `{"ok":false,"error":"invalid_auth"}`)
+	elsewhere.Request.URL.Host = "example.com"
 	for _, resp := range []*http.Response{
 		slackResponse("/api/chat.postMessage", `{"ok":false,"error":"channel_not_found"}`),
 		slackResponse("/api/conversations.history", long),
-		slackResponse("/cache/T1/users/info", `{"ok":false,"error":"invalid_auth"}`),
+		gzipped,
+		elsewhere,
 	} {
 		CheckResponse(resp)
 		rest, err := io.ReadAll(resp.Body)
@@ -80,4 +86,28 @@ func TestUnitReportWithoutCommand(t *testing.T) {
 	Report("invalid_auth") // must not panic or block
 	assert.True(t, IsAuthError("token_revoked"))
 	assert.False(t, IsAuthError("ratelimited"))
+}
+
+func TestUnitCheckResponseCoversEdgeAPI(t *testing.T) {
+	out := alertScript(t)
+	CheckResponse(slackResponse("/cache/T1/users/info", `{"ok":false,"error":"not_authed"}`))
+	assert.Equal(t, []string{"not_authed"}, calls(t, out))
+}
+
+func TestUnitAlertCommandGetsNoSecrets(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "env")
+	script := filepath.Join(dir, "alert.sh")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nenv > '"+out+"'\n"), 0o755))
+	t.Setenv("SLACK_MCP_AUTH_ALERT_COMMAND", script)
+	t.Setenv("SLACK_MCP_XOXC_TOKEN", "xoxc-secret")
+	t.Setenv("SLACK_MCP_API_KEY", "key-secret")
+	reset()
+	t.Cleanup(reset)
+
+	Report("invalid_auth")
+	env, err := os.ReadFile(out)
+	require.NoError(t, err)
+	assert.NotContains(t, string(env), "secret")
+	assert.Contains(t, string(env), "PATH=")
 }
