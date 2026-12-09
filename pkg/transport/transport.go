@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"github.com/korotovsky/slack-mcp-server/pkg/authalert"
 	"io/ioutil"
 	"net"
 	"net/http"
@@ -75,7 +76,9 @@ func (t *UserAgentTransport) RoundTrip(req *http.Request) (*http.Response, error
 	resp, err := t.roundTripper.RoundTrip(clonedReq)
 	if err != nil {
 		t.logger.Error("Request failed", zap.Error(err))
+		return resp, err
 	}
+	authalert.CheckResponse(resp)
 	return resp, err
 }
 
