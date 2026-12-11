@@ -299,6 +299,8 @@ Usergroups tools (`usergroups_list`, `usergroups_me`, `usergroups_create`, `user
 
 Grok approval cards discover six additional tools through `tools/list` with any enabled-tools list. The five read tools are `slack_read_user_profile`, `slack_read_channel`, `slack_read_thread`, `slack_list_channel_members`, and `slack_list_user_channels`. The sixth, `slack_send_message`, can post only when `conversations_add_message` is enabled, subject to the same `SLACK_MCP_ADD_MESSAGE_TOOL` channel policy.
 
+Markdown posted by `conversations_add_message` or `slack_send_message` is converted in this fork. Inline code becomes a rich-text code style, and a fenced code block keeps its language tag when the fence names one. `drafts_create` uses a separate converter and is not changed by this send-path behavior.
+
 #### Examples
 
 **Example 1: Read-only mode (default)**
