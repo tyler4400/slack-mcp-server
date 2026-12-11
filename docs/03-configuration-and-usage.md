@@ -288,7 +288,7 @@ docker-compose up -d
 #### Overview
 
 Tools are controlled at two levels:
-- **Registration** (`SLACK_MCP_ENABLED_TOOLS`) — determines which tools are visible to MCP clients
+- **Registration** (`SLACK_MCP_ENABLED_TOOLS`) — selects the native tools visible to MCP clients
 - **Runtime permissions** (tool-specific env vars like `SLACK_MCP_ADD_MESSAGE_TOOL`) — channel restrictions for write tools
 
 Gated tools (`conversations_add_message`, `reactions_add`, `reactions_remove`, `attachment_get_data`, `drafts_create`, `drafts_list`, `drafts_delete`) are **not registered by default** to prevent accidental exposure. To enable them, you must either:
@@ -297,11 +297,13 @@ Gated tools (`conversations_add_message`, `reactions_add`, `reactions_remove`, `
 
 Usergroups tools (`usergroups_list`, `usergroups_me`, `usergroups_create`, `usergroups_update`, `usergroups_users_update`) are **registered by default**. They require appropriate OAuth scopes (`usergroups:read` for read operations, `usergroups:write` for write operations).
 
+Grok approval cards discover six additional tools through `tools/list` with any enabled-tools list. The five read tools are `slack_read_user_profile`, `slack_read_channel`, `slack_read_thread`, `slack_list_channel_members`, and `slack_list_user_channels`. The sixth, `slack_send_message`, can post only when `conversations_add_message` is enabled, subject to the same `SLACK_MCP_ADD_MESSAGE_TOOL` channel policy.
+
 #### Examples
 
 **Example 1: Read-only mode (default)**
 
-By default, only read-only tools are available. No write tools are registered.
+With the default configuration, message posting is disabled.
 
 ```json
 {
@@ -339,7 +341,7 @@ Use `SLACK_MCP_ENABLED_TOOLS` to register write tools without restrictions:
 
 **Example 4: Minimal read-only setup**
 
-Expose only specific tools:
+Select which native read tools to expose alongside the approval card tools.
 
 ```json
 {

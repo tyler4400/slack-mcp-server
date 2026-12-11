@@ -94,6 +94,12 @@ func TestShouldAddTool_SingleToolEnabled(t *testing.T) {
 func TestValidToolNames(t *testing.T) {
 	t.Run("ValidToolNames contains all expected tools", func(t *testing.T) {
 		expectedTools := map[string]bool{
+			ToolSlackReadUserProfile:        true,
+			ToolSlackReadChannel:            true,
+			ToolSlackReadThread:             true,
+			ToolSlackSendMessage:            true,
+			ToolSlackListChannelMembers:     true,
+			ToolSlackListUserChannels:       true,
 			ToolDraftsCreate:                true,
 			ToolDraftsList:                  true,
 			ToolDraftsDelete:                true,

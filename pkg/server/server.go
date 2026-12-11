@@ -25,6 +25,12 @@ type MCPServer struct {
 }
 
 const (
+	ToolSlackReadUserProfile        = "slack_read_user_profile"
+	ToolSlackReadChannel            = "slack_read_channel"
+	ToolSlackReadThread             = "slack_read_thread"
+	ToolSlackSendMessage            = "slack_send_message"
+	ToolSlackListChannelMembers     = "slack_list_channel_members"
+	ToolSlackListUserChannels       = "slack_list_user_channels"
 	ToolDraftsCreate                = "drafts_create"
 	ToolDraftsList                  = "drafts_list"
 	ToolDraftsDelete                = "drafts_delete"
@@ -53,6 +59,12 @@ const (
 )
 
 var ValidToolNames = []string{
+	ToolSlackReadUserProfile,
+	ToolSlackReadChannel,
+	ToolSlackReadThread,
+	ToolSlackSendMessage,
+	ToolSlackListChannelMembers,
+	ToolSlackListUserChannels,
 	ToolDraftsCreate,
 	ToolDraftsList,
 	ToolDraftsDelete,
@@ -215,7 +227,8 @@ func NewMCPServer(provider *provider.ApiProvider, logger *zap.Logger, enabledToo
 		), conversationsHandler.ConversationsRepliesHandler)
 	}
 
-	if shouldAddTool(ToolConversationsAddMessage, enabledTools, "SLACK_MCP_ADD_MESSAGE_TOOL") {
+	sendEnabled := shouldAddTool(ToolConversationsAddMessage, enabledTools, "SLACK_MCP_ADD_MESSAGE_TOOL")
+	if sendEnabled {
 		s.AddTool(mcp.NewTool(ToolConversationsAddMessage,
 			mcp.WithDescription("Add a message to a public channel, private channel, or direct message (DM, or IM) conversation by channel_id and thread_ts."),
 			mcp.WithTitleAnnotation("Send Message"),
@@ -657,6 +670,8 @@ func NewMCPServer(provider *provider.ApiProvider, logger *zap.Logger, enabledToo
 			zap.Error(err),
 		)
 	}
+
+	registerApprovalCardTools(s, conversationsHandler, channelsHandler, ar, ws, sendEnabled)
 
 	s.AddResource(mcp.NewResource(
 		"slack://"+ws+"/channels",

@@ -9,10 +9,10 @@ import (
 
 	"github.com/gocarina/gocsv"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
-	"github.com/slack-go/slack"
 	"github.com/korotovsky/slack-mcp-server/pkg/server/auth"
 	"github.com/korotovsky/slack-mcp-server/pkg/text"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
 
@@ -241,6 +241,19 @@ func (ch *ChannelsHandler) ChannelsMeHandler(ctx context.Context, request mcp.Ca
 	cursor := request.GetString("cursor", "")
 	limit := request.GetInt("limit", 0)
 
+	channelList, err := ch.listUserChannels(ctx, types, cursor, limit)
+	if err != nil {
+		return nil, err
+	}
+	csvBytes, err := gocsv.MarshalBytes(&channelList)
+	if err != nil {
+		return nil, err
+	}
+
+	return mcp.NewToolResultText(string(csvBytes)), nil
+}
+
+func (ch *ChannelsHandler) listUserChannels(ctx context.Context, types, cursor string, limit int) ([]Channel, error) {
 	if limit == 0 {
 		limit = 100
 	}
@@ -322,12 +335,7 @@ func (ch *ChannelsHandler) ChannelsMeHandler(ctx context.Context, request mcp.Ca
 		channelList[len(channelList)-1].Cursor = slackNextCursor
 	}
 
-	csvBytes, err := gocsv.MarshalBytes(&channelList)
-	if err != nil {
-		return nil, err
-	}
-
-	return mcp.NewToolResultText(string(csvBytes)), nil
+	return channelList, nil
 }
 
 func filterChannelsByTypes(channels map[string]provider.Channel, types []string) []provider.Channel {
