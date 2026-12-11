@@ -251,7 +251,7 @@ docker-compose up -d
 | Argument                    | Required ? | Description                                                                                                                                                                                                         |
 |-----------------------------|------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `--transport` or `-t`       | Yes        | Select transport for the MCP Server, possible values are: `stdio`, `sse`, `http`                                                                                                                                    |
-| `--enabled-tools` or `-e`   | No         | Comma-separated list of tools to register. If not set, read-only and usergroups tools are registered; gated tools require their specific env var or explicit inclusion. Runtime permissions (e.g., `SLACK_MCP_ADD_MESSAGE_TOOL`) are still enforced. Available tools: `conversations_history`, `conversations_replies`, `conversations_add_message`, `reactions_add`, `reactions_remove`, `attachment_get_data`, `conversations_search_messages`, `conversations_join`, `conversations_leave`, `conversations_unreads`, `conversations_mark`, `channels_list`, `channels_me`, `usergroups_list`, `usergroups_me`, `usergroups_create`, `usergroups_update`, `usergroups_users_update`, `users_search`, `saved_list`, `saved_update`, `saved_clear_completed`, `drafts_create`, `drafts_list`, `drafts_delete`. |
+| `--enabled-tools` or `-e`   | No         | Comma-separated list of tools to register. If not set, read-only and usergroups tools are registered; gated tools require their specific env var or explicit inclusion. Runtime permissions (e.g., `SLACK_MCP_ADD_MESSAGE_TOOL`) are still enforced. Available tools: `conversations_history`, `conversations_replies`, `conversations_add_message`, `reactions_add`, `reactions_remove`, `attachment_get_data`, `conversations_search_messages`, `conversations_join`, `conversations_leave`, `conversations_unreads`, `conversations_mark`, `channels_list`, `channels_me`, `usergroups_list`, `usergroups_me`, `usergroups_create`, `usergroups_update`, `usergroups_users_update`, `users_search`, `saved_list`, `saved_update`, `saved_clear_completed`, `drafts_create`, `drafts_list`, `drafts_delete`, `slack_read_user_profile`, `slack_read_channel`, `slack_read_thread`, `slack_send_message`, `slack_list_channel_members`, `slack_list_user_channels`. |
 
 ### Environment Variables
 
@@ -271,6 +271,7 @@ docker-compose up -d
 | `SLACK_MCP_SERVER_CA_INSECURE`    | No        | `false`                   | Trust all insecure requests (NOT RECOMMENDED)                                                                                                                                                                                                                                             |
 | `SLACK_MCP_ADD_MESSAGE_TOOL`      | No        | `nil`                     | Enable message posting via `conversations_add_message` by setting it to `true` for all channels, a comma-separated list of channel IDs to whitelist specific channels, or use `!` before a channel ID to allow all except specified ones. If empty, the tool is only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
 | `SLACK_MCP_ADD_MESSAGE_MARK`      | No        | `nil`                     | When `conversations_add_message` is enabled (via `SLACK_MCP_ADD_MESSAGE_TOOL` or `SLACK_MCP_ENABLED_TOOLS`), setting this to `true` will automatically mark sent messages as read.                                                                                                        |
+| `SLACK_MCP_APPROVAL_CARD_TOOLS` | No | empty | With an empty enabled-tools list, any nonempty value registers all six Grok approval-card tools. Leave unset or empty to keep them hidden. With a nonempty list, only the names listed are registered. |
 | `SLACK_MCP_DRAFTS_TOOL`          | No        | `nil`                     | Enable `drafts_create`, `drafts_list` and `drafts_delete` with `true`, or a comma-separated channel ID allowlist for `drafts_create` and `drafts_delete`. If empty, the tools are only registered when explicitly listed in `SLACK_MCP_ENABLED_TOOLS`. |
 | `SLACK_MCP_DRAFTS_FILE_UPLOAD`   | No        | `false`                   | Allow `drafts_create` to read local files (`file_paths`) and upload them to Slack. Off by default, because an agent could be talked into attaching any readable file. `file_ids` of files already in Slack work either way. |
 | `SLACK_MCP_SESSION_CREDS_COMMAND` | No       | `nil`                     | For the drafts tools when the server runs with an OAuth token: a command that prints `{"xoxc": "...", "d": "..."}` for a signed-in browser session. Not needed with `SLACK_MCP_XOXC_TOKEN`/`SLACK_MCP_XOXD_TOKEN`. |
@@ -281,7 +282,7 @@ docker-compose up -d
 | `SLACK_MCP_CACHE_TTL`             | No        | `24h`                     | Cache time-to-live. Supports duration format (`24h`, `30m`) or seconds (`3600`). Set to `0` to disable TTL (cache forever). When the cache expires, stale data is served immediately while a background refresh fetches fresh data. A running server also refetches users once their cache is older than this. |
 | `SLACK_MCP_MIN_REFRESH_INTERVAL`  | No        | `30s`                     | Minimum interval between forced cache refreshes. Prevents API abuse from repeated force-refresh requests. Supports duration format (`30s`, `1m`) or seconds (`60`). Set to `0` to disable rate limiting.                                                                                  |
 | `SLACK_MCP_LOG_LEVEL`             | No        | `info`                    | Log-level for stdout or stderr. Valid values are: `debug`, `info`, `warn`, `error`, `panic` and `fatal`                                                                                                                                                                                   |
-| `SLACK_MCP_ENABLED_TOOLS`         | No        | `nil`                     | Comma-separated list of tools to register. If empty, all read-only tools and usergroups tools are registered; gated tools (`conversations_add_message`, `reactions_add`, `reactions_remove`, `attachment_get_data`, `drafts_create`, `drafts_list`, `drafts_delete`) require their specific env var to be set OR must be explicitly listed here. When a gated tool is listed here without its env var, it's enabled without channel restrictions. Available tools: `conversations_history`, `conversations_replies`, `conversations_add_message`, `reactions_add`, `reactions_remove`, `attachment_get_data`, `conversations_search_messages`, `conversations_join`, `conversations_leave`, `conversations_unreads`, `conversations_mark`, `channels_list`, `channels_me`, `usergroups_list`, `usergroups_me`, `usergroups_create`, `usergroups_update`, `usergroups_users_update`, `users_search`, `saved_list`, `saved_update`, `saved_clear_completed`, `drafts_create`, `drafts_list`, `drafts_delete`. |
+| `SLACK_MCP_ENABLED_TOOLS`         | No        | `nil`                     | Comma-separated list of tools to register. If empty, all read-only tools and usergroups tools are registered, subject to token support and the following gates. The gated tools (`conversations_add_message`, `reactions_add`, `reactions_remove`, `attachment_get_data`, `drafts_create`, `drafts_list`, `drafts_delete`) require their respective env vars. The six approval-card tools (`slack_read_user_profile`, `slack_read_channel`, `slack_read_thread`, `slack_send_message`, `slack_list_channel_members`, `slack_list_user_channels`) require a nonempty `SLACK_MCP_APPROVAL_CARD_TOOLS`. A nonempty list takes precedence over tool-specific registration switches. When a gated tool is listed here without its env var, it is enabled without channel restrictions. Sending with `slack_send_message` still requires `conversations_add_message` to be enabled and follows the channel policy in `SLACK_MCP_ADD_MESSAGE_TOOL`. Available tools: `conversations_history`, `conversations_replies`, `conversations_add_message`, `reactions_add`, `reactions_remove`, `attachment_get_data`, `conversations_search_messages`, `conversations_join`, `conversations_leave`, `conversations_unreads`, `conversations_mark`, `channels_list`, `channels_me`, `usergroups_list`, `usergroups_me`, `usergroups_create`, `usergroups_update`, `usergroups_users_update`, `users_search`, `saved_list`, `saved_update`, `saved_clear_completed`, `drafts_create`, `drafts_list`, `drafts_delete`, `slack_read_user_profile`, `slack_read_channel`, `slack_read_thread`, `slack_send_message`, `slack_list_channel_members`, `slack_list_user_channels`. |
 
 ### Tool Registration and Permissions
 
@@ -296,6 +297,10 @@ Gated tools (`conversations_add_message`, `reactions_add`, `reactions_remove`, `
 2. Explicitly list them in `SLACK_MCP_ENABLED_TOOLS`
 
 Usergroups tools (`usergroups_list`, `usergroups_me`, `usergroups_create`, `usergroups_update`, `usergroups_users_update`) are **registered by default**. They require appropriate OAuth scopes (`usergroups:read` for read operations, `usergroups:write` for write operations).
+
+Grok approval-card tools are hidden by default. When `SLACK_MCP_ENABLED_TOOLS` is empty, any nonempty `SLACK_MCP_APPROVAL_CARD_TOOLS` value registers all six. When the list is nonempty, it takes precedence and only the approval-card tools named in it appear in `tools/list`. Sending through `slack_send_message` also requires `conversations_add_message` to be enabled and follows the same `SLACK_MCP_ADD_MESSAGE_TOOL` channel policy.
+
+Markdown posted by `conversations_add_message` or `slack_send_message` is converted in this fork. Inline code becomes a rich-text code style, and a fenced code block keeps its language tag when the fence names one. `drafts_create` uses a separate converter and is not changed by this send-path behavior.
 
 #### Examples
 
@@ -349,6 +354,24 @@ Expose only specific tools:
   }
 }
 ```
+
+**Example 5: Grok approval cards on a cloud computer**
+
+Set these variables in the Grok server’s startup environment. With an empty enabled-tools list, this example exposes all six approval-card tools and permits sending to one channel. Replace the example channel ID with an approved destination.
+
+```sh
+export SLACK_MCP_APPROVAL_CARD_TOOLS=true
+export SLACK_MCP_ADD_MESSAGE_TOOL=C123456789
+```
+
+If Grok already uses an explicit tool list, append the six names and include `conversations_add_message` for sending. For example, a Grok server that also needs `conversations_history` could use the following configuration.
+
+```sh
+export SLACK_MCP_ENABLED_TOOLS=conversations_history,slack_read_user_profile,slack_read_channel,slack_read_thread,slack_send_message,slack_list_channel_members,slack_list_user_channels,conversations_add_message
+export SLACK_MCP_ADD_MESSAGE_TOOL=C123456789
+```
+
+These settings apply only to the Grok server process. The default local configuration keeps the approval-card tools hidden.
 
 #### Behavior Matrix
 
