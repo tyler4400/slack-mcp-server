@@ -44,6 +44,84 @@ func assertNoEmptyRichTextNodes(t *testing.T, raw []byte) {
 	walk(parsed)
 }
 
+func TestUnitConvertMarkdownEscapesAndEntities(t *testing.T) {
+	for _, tc := range []struct{ name, markdown, elements string }{
+		{
+			"escaped punctuation",
+			`a \*not bold\* b`,
+			`[{"type":"text","text":"a *not bold* b"}]`,
+		},
+		{
+			"named and numeric references",
+			`Tom &amp; Jerry, 5 &lt; 6, &#39;&#x27;&#039;`,
+			`[{"type":"text","text":"Tom & Jerry, 5 < 6, '''"}]`,
+		},
+		{
+			"decode once",
+			`\&amp; \\&amp; \&#39; &amp;#39; &#38;amp; &bsol;* &unknown;`,
+			`[{"type":"text","text":"&amp; \\& &#39; &#39; &amp; \\* &unknown;"}]`,
+		},
+		{
+			"literal Slack markup",
+			`&lt;!here&gt; and \<@U123>`,
+			`[{"type":"text","text":"<!here> and <@U123>"}]`,
+		},
+		{
+			"link label and destination",
+			`[a &amp; b \*](https://e.com/\(v1\)?x=1&amp;y=&#50;)`,
+			`[{"type":"link","text":"a & b *","url":"https://e.com/(v1)?x=1&y=2"}]`,
+		},
+		{
+			"literal entity in link",
+			`[\&amp;](https://e.com/?x=1\&amp;y=2)`,
+			`[{"type":"link","text":"&amp;","url":"https://e.com/?x=1&amp;y=2"}]`,
+		},
+		{
+			"relative link fallback",
+			`[\&amp;](file.md)`,
+			`[{"type":"text","text":"&amp;"}]`,
+		},
+		{
+			"Slack link",
+			`<https://e.com/?x=1&amp;y=2|a &amp; b>`,
+			`[{"type":"link","text":"a & b","url":"https://e.com/?x=1&y=2"}]`,
+		},
+		{
+			"invalid decoded URL stays text",
+			`<https://e.com/&#10;>`,
+			`[{"type":"text","text":"<https://e.com/\n>"}]`,
+		},
+		{
+			"code in link label",
+			"[Tom &amp; `&amp; \\*`](https://e.com)",
+			`[{"type":"link","text":"Tom & &amp; \\*","url":"https://e.com"}]`,
+		},
+		{
+			"inline code",
+			"`&amp; \\*`",
+			`[{"type":"text","text":"&amp; \\*","style":{"code":true}}]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks, err := convertMarkdownToSlackBlocks(tc.markdown)
+			require.NoError(t, err)
+			require.JSONEq(t, `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":`+tc.elements+`}]}]`, marshalBlocksJSON(t, blocks))
+		})
+	}
+
+	t.Run("heading text", func(t *testing.T) {
+		blocks, err := convertMarkdownToSlackBlocks(`# Tom &amp; Jerry \*`)
+		require.NoError(t, err)
+		require.JSONEq(t, `[{"type":"header","text":{"type":"plain_text","text":"Tom & Jerry *","emoji":true}}]`, marshalBlocksJSON(t, blocks))
+	})
+
+	t.Run("code block preserves source and language", func(t *testing.T) {
+		blocks, err := convertMarkdownToSlackBlocks("```html\n&amp; \\*\n```")
+		require.NoError(t, err)
+		require.JSONEq(t, `[{"type":"rich_text","elements":[{"type":"rich_text_preformatted","border":0,"language":"html","elements":[{"type":"text","text":"&amp; \\*"}]}]}]`, marshalBlocksJSON(t, blocks))
+	})
+}
+
 func TestUnitConvertMarkdownInlineCodeCJKAndEdges(t *testing.T) {
 	t.Run("CJK full-width colon before inline code leaves no backticks", func(t *testing.T) {
 		blocks, err := convertMarkdownToSlackBlocks("行内代码：`fmt.Println(\"hi\")`")

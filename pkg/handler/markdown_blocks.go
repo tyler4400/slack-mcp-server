@@ -3,6 +3,7 @@ package handler
 import (
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/yuin/goldmark/extension"
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 const slackHeaderMaxRunes = 150
@@ -36,6 +38,33 @@ var slackTokenPattern = regexp.MustCompile(
 		`|<!(here|channel|everyone)(?:\|[^>]*)?>` +
 		`|<(https?://[^|>\s]+)(?:\|([^>]+))?>`,
 )
+
+var markdownReferenceOrEscape = regexp.MustCompile(`\\[[:punct:]]|&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]{1,7}|#[xX][[:xdigit:]]{1,6});`)
+
+// Match on the source once so an escaped ampersand or the result of decoding
+// a reference cannot start another reference or escape.
+func decodeMarkdownText(s string) string {
+	if !strings.ContainsAny(s, `\&`) {
+		return s
+	}
+	return markdownReferenceOrEscape.ReplaceAllStringFunc(s, func(token string) string {
+		switch {
+		case token[0] == '\\':
+			return string(util.UnescapePunctuations([]byte(token)))
+		case token[1] == '#':
+			// Goldmark's numeric resolver treats a leading zero as octal.
+			if token[2] == '0' {
+				n, _ := strconv.Atoi(token[2 : len(token)-1])
+				return string(util.ToValidRune(rune(n)))
+			}
+			return string(util.ResolveNumericReferences([]byte(token)))
+		default:
+			return string(util.ResolveEntityNames([]byte(token)))
+		}
+	})
+}
+
+func literalText(s string) string { return s }
 
 // richTextPreformatted mirrors Slack's rich_text_preformatted element with the
 // optional language field (added in Slack Block Kit's March 2026 rich text
@@ -117,7 +146,7 @@ func convertMarkdownToSlackBlocks(markdown string) ([]slack.Block, error) {
 
 		case ast.KindHTMLBlock:
 			rawText := strings.TrimSuffix(extractBlockLines(child, source), "\n")
-			if elements := expandSlackTokens(rawText, nil); len(elements) > 0 {
+			if elements := expandSlackTokens(rawText, nil, literalText); len(elements) > 0 {
 				blocks = append(blocks, &slack.RichTextBlock{
 					Type: slack.MBTRichText,
 					Elements: []slack.RichTextElement{
@@ -201,8 +230,6 @@ func buildBlockquoteBlock(quote *ast.Blockquote, source []byte) slack.Block {
 	for child := quote.FirstChild(); child != nil; child = child.NextSibling() {
 		var childElems []slack.RichTextSectionElement
 		switch child.Kind() {
-		case ast.KindParagraph, ast.KindTextBlock:
-			childElems = parseRichTextInline(child, source)
 		case ast.KindBlockquote:
 			// Flatten nested blockquote text cleanly.
 			if inner := buildBlockquoteBlock(child.(*ast.Blockquote), source); inner != nil {
@@ -213,8 +240,7 @@ func buildBlockquoteBlock(quote *ast.Blockquote, source []byte) slack.Block {
 				}
 			}
 		default:
-			raw := strings.TrimSuffix(extractPlainText(child, source), "\n")
-			childElems = expandSlackTokens(raw, nil)
+			childElems = parseRichTextInline(child, source)
 		}
 		if len(childElems) == 0 {
 			continue
@@ -384,7 +410,7 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 			return
 		}
 		stylePtr := cloneTextStyle(bufStyle)
-		for _, el := range expandSlackTokens(s, stylePtr) {
+		for _, el := range expandSlackTokens(s, stylePtr, decodeMarkdownText) {
 			elements = appendRichTextElement(elements, el)
 		}
 	}
@@ -401,6 +427,15 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 			hasBuf = true
 		}
 		textBuf.WriteString(s)
+	}
+
+	writeLiteral := func(s string, st slack.RichTextSectionTextStyle) {
+		flushBuf()
+		elements = appendRichTextElement(elements, &slack.RichTextSectionTextElement{
+			Type:  slack.RTSEText,
+			Text:  s,
+			Style: cloneTextStyle(st),
+		})
 	}
 
 	var walk func(node ast.Node, st slack.RichTextSectionTextStyle)
@@ -424,7 +459,7 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 			raw := node.(*ast.RawHTML)
 			for i := 0; i < raw.Segments.Len(); i++ {
 				seg := raw.Segments.At(i)
-				writeText(string(seg.Value(source)), st)
+				writeLiteral(string(seg.Value(source)), st)
 			}
 
 		case ast.KindEmphasis:
@@ -447,22 +482,13 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 			}
 
 		case ast.KindCodeSpan:
-			flushBuf()
-			codeText := extractCodeSpanText(node, source)
-			if codeText != "" {
-				codeStyle := st
-				codeStyle.Code = true
-				elements = appendRichTextElement(elements, &slack.RichTextSectionTextElement{
-					Type:  slack.RTSEText,
-					Text:  codeText,
-					Style: cloneTextStyle(codeStyle),
-				})
-			}
+			st.Code = true
+			writeLiteral(extractCodeSpanText(node, source), st)
 
 		case ast.KindLink:
 			flushBuf()
 			link := node.(*ast.Link)
-			dest := string(link.Destination)
+			dest := decodeMarkdownText(string(link.Destination))
 			linkText, linkStyle := extractLinkTextAndStyle(link, source, st)
 			if isValidSlackLinkURL(dest) {
 				elements = appendRichTextElement(elements, &slack.RichTextSectionLinkElement{
@@ -472,9 +498,9 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 					Style: cloneTextStyle(linkStyle),
 				})
 			} else if linkText != "" {
-				writeText(linkText, linkStyle)
+				writeLiteral(linkText, linkStyle)
 			} else if dest != "" {
-				writeText(dest, st)
+				writeLiteral(dest, st)
 			}
 
 		case ast.KindAutoLink:
@@ -488,6 +514,7 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 			}
 			flushBuf()
 			if al.AutoLinkType == ast.AutoLinkEmail {
+				rawURL = decodeMarkdownText(rawURL)
 				elements = appendRichTextElement(elements, &slack.RichTextSectionLinkElement{
 					Type:  slack.RTSELink,
 					URL:   "mailto:" + rawURL,
@@ -499,6 +526,7 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 			// Slack-style links <https://example.com|label> are parsed by Goldmark
 			// as a single AutoLink whose URL contains '|'.
 			linkURL, linkLabel, hasLabel := strings.Cut(rawURL, "|")
+			linkURL = decodeMarkdownText(linkURL)
 			if isValidSlackLinkURL(linkURL) {
 				elem := &slack.RichTextSectionLinkElement{
 					Type:  slack.RTSELink,
@@ -506,7 +534,7 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 					Style: cloneTextStyle(st),
 				}
 				if hasLabel && linkLabel != "" {
-					elem.Text = linkLabel
+					elem.Text = decodeMarkdownText(linkLabel)
 				}
 				elements = appendRichTextElement(elements, elem)
 			} else {
@@ -516,7 +544,7 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 		case ast.KindImage:
 			img := node.(*ast.Image)
 			alt := extractPlainText(img, source)
-			dest := string(img.Destination)
+			dest := decodeMarkdownText(string(img.Destination))
 			if isValidSlackLinkURL(dest) {
 				flushBuf()
 				elements = appendRichTextElement(elements, &slack.RichTextSectionLinkElement{
@@ -526,7 +554,7 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 					Style: cloneTextStyle(st),
 				})
 			} else if alt != "" {
-				writeText(alt, st)
+				writeLiteral(alt, st)
 			}
 
 		default:
@@ -545,29 +573,29 @@ func parseRichTextInlineWithBaseStyle(n ast.Node, source []byte, baseStyle slack
 }
 
 // expandSlackTokens splits a plain text run into text and Slack mention/link
-// rich_text elements while preserving the surrounding text style.
-func expandSlackTokens(s string, style *slack.RichTextSectionTextStyle) []slack.RichTextSectionElement {
-	if s == "" {
-		return nil
-	}
-	matches := slackTokenPattern.FindAllStringSubmatchIndex(s, -1)
-	if len(matches) == 0 {
-		return []slack.RichTextSectionElement{
-			&slack.RichTextSectionTextElement{
-				Type:  slack.RTSEText,
-				Text:  s,
-				Style: copyStylePtr(style),
-			},
-		}
-	}
-
+// rich_text elements before decoding their text, so &lt;!here&gt; stays literal.
+func expandSlackTokens(s string, style *slack.RichTextSectionTextStyle, textValue func(string) string) []slack.RichTextSectionElement {
 	var out []slack.RichTextSectionElement
 	last := 0
-	for _, m := range matches {
+	for _, m := range slackTokenPattern.FindAllStringSubmatchIndex(s, -1) {
+		start := m[0]
+		for start > 0 && s[start-1] == '\\' {
+			start--
+		}
+		if (m[0]-start)%2 == 1 {
+			continue // An escaped '<' belongs to the surrounding text.
+		}
+		var linkURL string
+		if m[10] >= 0 {
+			linkURL = textValue(s[m[10]:m[11]])
+			if !isValidSlackLinkURL(linkURL) {
+				continue
+			}
+		}
 		if m[0] > last {
 			out = append(out, &slack.RichTextSectionTextElement{
 				Type:  slack.RTSEText,
-				Text:  s[last:m[0]],
+				Text:  textValue(s[last:m[0]]),
 				Style: copyStylePtr(style),
 			})
 		}
@@ -597,11 +625,11 @@ func expandSlackTokens(s string, style *slack.RichTextSectionTextStyle) []slack.
 		case m[10] >= 0:
 			elem := &slack.RichTextSectionLinkElement{
 				Type:  slack.RTSELink,
-				URL:   s[m[10]:m[11]],
+				URL:   linkURL,
 				Style: copyStylePtr(style),
 			}
 			if m[12] >= 0 {
-				elem.Text = s[m[12]:m[13]]
+				elem.Text = textValue(s[m[12]:m[13]])
 			}
 			out = append(out, elem)
 		}
@@ -610,7 +638,7 @@ func expandSlackTokens(s string, style *slack.RichTextSectionTextStyle) []slack.
 	if last < len(s) {
 		out = append(out, &slack.RichTextSectionTextElement{
 			Type:  slack.RTSEText,
-			Text:  s[last:],
+			Text:  textValue(s[last:]),
 			Style: copyStylePtr(style),
 		})
 	}
@@ -662,12 +690,12 @@ func extractPlainText(node ast.Node, source []byte) string {
 		switch n.Kind() {
 		case ast.KindText:
 			t := n.(*ast.Text)
-			b.Write(t.Segment.Value(source))
+			b.WriteString(decodeMarkdownText(string(t.Segment.Value(source))))
 			if t.SoftLineBreak() || t.HardLineBreak() {
 				b.WriteByte('\n')
 			}
 		case ast.KindString:
-			b.Write(n.(*ast.String).Value)
+			b.WriteString(decodeMarkdownText(string(n.(*ast.String).Value)))
 		case ast.KindRawHTML:
 			raw := n.(*ast.RawHTML)
 			for i := 0; i < raw.Segments.Len(); i++ {
@@ -698,7 +726,7 @@ func extractLinkTextAndStyle(link *ast.Link, source []byte, base slack.RichTextS
 		switch n.Kind() {
 		case ast.KindText:
 			t := n.(*ast.Text)
-			s := string(t.Segment.Value(source))
+			s := decodeMarkdownText(string(t.Segment.Value(source)))
 			if strings.TrimSpace(s) != "" {
 				hasNonCodeText = true
 			}
@@ -707,7 +735,7 @@ func extractLinkTextAndStyle(link *ast.Link, source []byte, base slack.RichTextS
 				b.WriteByte(' ')
 			}
 		case ast.KindString:
-			s := string(n.(*ast.String).Value)
+			s := decodeMarkdownText(string(n.(*ast.String).Value))
 			if strings.TrimSpace(s) != "" {
 				hasNonCodeText = true
 			}
