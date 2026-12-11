@@ -671,7 +671,7 @@ func NewMCPServer(provider *provider.ApiProvider, logger *zap.Logger, enabledToo
 		)
 	}
 
-	registerApprovalCardTools(s, conversationsHandler, channelsHandler, ar, ws, sendEnabled)
+	registerApprovalCardTools(s, conversationsHandler, channelsHandler, ar, ws, enabledTools, sendEnabled)
 
 	s.AddResource(mcp.NewResource(
 		"slack://"+ws+"/channels",

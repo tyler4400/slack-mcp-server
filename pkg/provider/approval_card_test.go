@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -19,7 +20,9 @@ import (
 	"go.uber.org/zap"
 )
 
-const enabledTools = "conversations_history,conversations_replies,conversations_search_messages,conversations_unreads,channels_list,users_search,usergroups_list,saved_list,attachment_get_data,drafts_create,drafts_list,drafts_delete,conversations_add_message"
+const localDraftTools = "conversations_history,conversations_replies,conversations_search_messages,conversations_unreads,channels_list,users_search,usergroups_list,saved_list,attachment_get_data,drafts_create,drafts_list,drafts_delete"
+const approvalCardTools = "slack_read_user_profile,slack_read_channel,slack_read_thread,slack_send_message,slack_list_channel_members,slack_list_user_channels"
+const enabledTools = localDraftTools + ",conversations_add_message," + approvalCardTools
 const parentTS = "1700000000.000001"
 
 type cardSlack struct {
@@ -132,6 +135,43 @@ func cardField(t *testing.T, result *mcp.CallToolResult, key string) string {
 	return decoded[key]
 }
 
+func TestUnitApprovalCardToolRegistration(t *testing.T) {
+	const switchName = "SLACK_MCP_APPROVAL_CARD_TOOLS"
+	t.Setenv(switchName, "") // Restore the caller's environment after testing the unset case.
+	require.NoError(t, os.Unsetenv(switchName))
+	all := strings.Split(approvalCardTools, ",")
+	for _, tc := range []struct {
+		name, enabled, switchValue string
+		want                       []string
+	}{
+		{"default", "", "", nil},
+		{"draft and read tools", localDraftTools, "", nil},
+		{"local setup with sending", localDraftTools + ",conversations_add_message", "", nil},
+		{"explicit approval card tools", approvalCardTools, "", all},
+		{"switch with empty list", "", "true", all},
+		{"any nonempty switch with empty list", "", "false", all},
+		{"explicit list overrides switch", localDraftTools, "true", nil},
+		{"only listed alias is visible", "slack_send_message", "true", []string{"slack_send_message"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.switchValue != "" {
+				t.Setenv(switchName, tc.switchValue)
+			}
+			api := &cardSlack{auth: slack.AuthTestResponse{URL: "https://acme.slack.com/"}}
+			c := cardClient(t, tc.enabled, api)
+			list, err := c.ListTools(t.Context(), mcp.ListToolsRequest{})
+			require.NoError(t, err)
+			var got []string
+			for _, tool := range list.Tools {
+				if strings.HasPrefix(tool.Name, "slack_") {
+					got = append(got, tool.Name)
+				}
+			}
+			require.ElementsMatch(t, tc.want, got)
+		})
+	}
+}
+
 func TestUnitApprovalCardDiscoveryAndReads(t *testing.T) {
 	api := &cardSlack{auth: slack.AuthTestResponse{URL: "https://acme.slack.com/", Team: "ACME & Co", User: "reviewer", UserID: "U1"}}
 	c := cardClient(t, enabledTools, api)
@@ -141,8 +181,7 @@ func TestUnitApprovalCardDiscoveryAndReads(t *testing.T) {
 	for _, tool := range list.Tools {
 		names[tool.Name] = tool
 	}
-	for _, name := range append(strings.Split(enabledTools, ","),
-		"slack_read_user_profile", "slack_read_channel", "slack_read_thread", "slack_send_message", "slack_list_channel_members", "slack_list_user_channels") {
+	for _, name := range strings.Split(enabledTools, ",") {
 		require.Contains(t, names, name)
 	}
 	require.Empty(t, names["slack_read_user_profile"].InputSchema.Required)
@@ -189,13 +228,27 @@ func TestUnitApprovalCardProfileWithCachedUser(t *testing.T) {
 }
 
 func TestUnitApprovalCardSendPolicy(t *testing.T) {
+	t.Setenv("SLACK_MCP_APPROVAL_CARD_TOOLS", "true")
+	t.Run("default disables sending", func(t *testing.T) {
+		t.Setenv("SLACK_MCP_APPROVAL_CARD_TOOLS", "")
+		t.Setenv("SLACK_MCP_ADD_MESSAGE_TOOL", "")
+		api := &cardSlack{auth: slack.AuthTestResponse{URL: "https://acme.slack.com/"}}
+		c := cardClient(t, "", api)
+		var req mcp.CallToolRequest
+		req.Params.Name = "slack_send_message"
+		req.Params.Arguments = map[string]any{"channel_id": "C1", "message": "approved"}
+		_, err := c.CallTool(t.Context(), req)
+		require.ErrorContains(t, err, "tool 'slack_send_message' not found")
+		require.Empty(t, api.posts)
+	})
+
 	for _, tc := range []struct{ name, enabled, policy, destination, wantError string }{
+		{"card switch alone cannot enable sending", "", "", "C1", "sending is disabled: conversations_add_message is not enabled"},
 		{"allowlist rejects resolved ID", enabledTools, "C1", "#blocked", "not allowed"},
 		{"denylist rejects resolved ID", enabledTools, "!C2", "#blocked", "not allowed"},
 		{"DM policy cannot be bypassed with a user ID", enabledTools, "!D1", "U2", "channel_id"},
-		{"default disables sending", "", "", "C1", "disabled"},
 		{"disabled switch rejects valid channel", enabledTools, "false", "C1", "not allowed"},
-		{"alias alone cannot enable sending", "slack_send_message", "true", "C1", "disabled"},
+		{"alias alone cannot enable sending", "slack_send_message", "true", "C1", "sending is disabled: conversations_add_message is not enabled"},
 		{"allowlist permits approved thread reply", enabledTools, "C1", "C1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
