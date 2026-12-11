@@ -23,7 +23,6 @@ import (
 	"github.com/korotovsky/slack-mcp-server/pkg/text"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
-	slackGoUtil "github.com/takara2314/slack-go-util"
 	"go.uber.org/zap"
 )
 
@@ -237,9 +236,11 @@ func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Conte
 			options = append(options, slack.MsgOptionDisableMarkdown())
 			options = append(options, slack.MsgOptionText(params.text, false))
 		case "text/markdown":
-			blocks, err := slackGoUtil.ConvertMarkdownTextToBlocks(params.text)
-			if err != nil {
-				ch.logger.Warn("Markdown parsing error", zap.Error(err))
+			blocks, err := convertMarkdownToSlackBlocks(params.text)
+			if err != nil || len(blocks) == 0 {
+				if err != nil {
+					ch.logger.Warn("Markdown parsing error", zap.Error(err))
+				}
 				options = append(options, slack.MsgOptionDisableMarkdown())
 				options = append(options, slack.MsgOptionText(params.text, false))
 			} else {
