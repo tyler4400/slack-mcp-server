@@ -273,6 +273,7 @@ type MCPSlackClient struct {
 	isBotToken   bool
 	edgeFailed   bool // set when edge API fails; subsequent calls skip straight to standard API
 	teamEndpoint string
+	logger       *zap.Logger
 }
 
 type ApiProvider struct {
@@ -358,6 +359,7 @@ func NewMCPSlackClient(authProvider auth.Provider, logger *zap.Logger) (*MCPSlac
 		isOAuth:      isOAuth,
 		isBotToken:   isBotToken,
 		teamEndpoint: authResp.URL,
+		logger:       logger,
 	}, nil
 }
 
@@ -488,25 +490,11 @@ func (c *MCPSlackClient) GetConversationsContext(ctx context.Context, params *sl
 			if params != nil {
 				stdParams.Types = params.Types
 			}
-			for {
-				stdChannels, nextCur, stdErr := c.slackClient.GetConversationsContext(ctx, stdParams)
-				if stdErr != nil {
-					// Edge results alone may be incomplete. Do not report a
-					// successful final page if the standard API failed.
-					return nil, "", fmt.Errorf("listing standard conversations: %w", stdErr)
-				}
-				for _, sc := range stdChannels {
-					if _, ok := seen[sc.ID]; !ok {
-						seen[sc.ID] = struct{}{}
-						channels = append(channels, sc)
-					}
-				}
-				if nextCur == "" {
-					break
-				}
-				stdParams.Cursor = nextCur
+			channels, err := appendStandardConversations(ctx, channels, seen, stdParams,
+				c.slackClient.GetConversationsContext, c.logger)
+			if err != nil {
+				return nil, "", err
 			}
-
 			return channels, "", nil
 		}
 
@@ -515,6 +503,63 @@ func (c *MCPSlackClient) GetConversationsContext(ctx context.Context, params *sl
 	}
 
 	return c.slackClient.GetConversationsContext(ctx, params)
+}
+
+type listConversationsFunc func(context.Context, *slack.GetConversationsParameters) ([]slack.Channel, string, error)
+
+// conversationsListRefusals are the conversations.list errors that Slack's docs
+// define as permission refusals: retrying cannot fill the gap. Which one Grid
+// actually returns to browser tokens is unconfirmed, so the list is kept to
+// these; access_denied is broader but still a permission refusal. Transient
+// errors (internal_error, service_unavailable, ...), auth failures and
+// migration states (org_login_required, team_added_to_org) are deliberately
+// absent: they must fail the refresh and keep the old cache.
+var conversationsListRefusals = map[string]bool{
+	"enterprise_is_restricted": true,
+	"not_allowed_token_type":   true,
+	"team_access_not_granted":  true,
+	"missing_scope":            true,
+	"no_permission":            true,
+	"access_denied":            true,
+}
+
+// appendStandardConversations adds every page of conversations.list to the
+// edge results. This Grid branch was built on the assumption (see the issue
+// #73 note above) that conversations.list may refuse non-OAuth tokens on
+// Grid; edge results are then the most complete list available, so such a
+// refusal on the first page is not fatal.
+// Any other failure (rate limit, network, a transient Slack error, a later
+// page) leaves the list incomplete and is returned, so a partial list is
+// never cached as fresh.
+//
+// Known limit: the edge list itself tolerates failed sources (SearchChannels
+// may fail for good on restricted teams), so after a refusal a transient edge
+// failure can still cache a smaller list until the next refresh. Requiring a
+// complete edge list instead would make such teams fail every refresh.
+func appendStandardConversations(ctx context.Context, channels []slack.Channel, seen map[string]struct{},
+	params *slack.GetConversationsParameters, list listConversationsFunc, logger *zap.Logger) ([]slack.Channel, error) {
+	for firstPage := true; ; firstPage = false {
+		page, nextCursor, err := list(ctx, params)
+		if err != nil {
+			var refused slack.SlackErrorResponse
+			if firstPage && errors.As(err, &refused) && conversationsListRefusals[refused.Err] {
+				logger.Warn("conversations.list refused; using edge conversations only",
+					zap.String("error", refused.Err), zap.Int("edge_count", len(channels)))
+				return channels, nil
+			}
+			return nil, fmt.Errorf("listing standard conversations: %w", err)
+		}
+		for _, ch := range page {
+			if _, ok := seen[ch.ID]; !ok {
+				seen[ch.ID] = struct{}{}
+				channels = append(channels, ch)
+			}
+		}
+		if nextCursor == "" {
+			return channels, nil
+		}
+		params.Cursor = nextCursor
+	}
 }
 
 func (c *MCPSlackClient) GetUsersInConversationContext(ctx context.Context, params *slack.GetUsersInConversationParameters) ([]string, string, error) {
@@ -1135,7 +1180,16 @@ func (ap *ApiProvider) refreshChannelsInternal(ctx context.Context, force bool) 
 	snapshot := ap.loadChannelsCache()
 	ap.channelsMu.Unlock()
 	if snapshot == nil {
-		return ap.fetchAndStoreChannels(ctx)
+		wasReady := ap.channelsReady.Load()
+		err := ap.fetchAndStoreChannels(ctx)
+		if err != nil && !wasReady && ap.channelsReady.Load() {
+			// Another process sharing the cache file wrote it while this
+			// fetch was running, and the failed fetch fell back to it. Start
+			// with that file rather than failing the boot.
+			ap.logger.Warn("Channel fetch failed; serving the cache file written meanwhile", zap.Error(err))
+			return nil
+		}
+		return err
 	}
 
 	ap.logger.Info("Loaded channels from cache and re-mapped DM names",
@@ -1175,11 +1229,10 @@ func (ap *ApiProvider) fetchAndStoreChannels(ctx context.Context) error {
 
 	snapshot, err := ap.fetchChannelsSnapshot(ctx)
 	if err != nil {
-		if snapshot != nil {
-			// Serving the previous file is safe, but writing it back would
-			// incorrectly mark the failed refresh as fresh.
-			return nil
-		}
+		// The previous file (if usable) is already being served. It is not
+		// written back, which would mark the failed refresh as fresh, and the
+		// error is still returned so a forced refresh reports the failure
+		// instead of claiming the channel does not exist.
 		return err
 	}
 	channels := snapshot.filter(AllChanTypes)

@@ -1504,26 +1504,25 @@ func (ch *ConversationsHandler) resolveChannelID(ctx context.Context, channel st
 		zap.String("channel", channel))
 
 	refreshErr := ch.apiProvider.ForceRefreshChannels(ctx)
-	wasRateLimited := errors.Is(refreshErr, provider.ErrRefreshRateLimited)
-
-	if refreshErr != nil && !wasRateLimited {
-		ch.logger.Error("Failed to refresh channels cache",
-			zap.String("channel", channel),
-			zap.Error(refreshErr))
-		return "", fmt.Errorf("channel %q not found and cache refresh failed: %w", channel, refreshErr)
-	}
 
 	// If rate-limited, cache wasn't refreshed - no point in a second lookup
-	if wasRateLimited {
+	if errors.Is(refreshErr, provider.ErrRefreshRateLimited) {
 		ch.logger.Warn("Channel not found; cache refresh was rate-limited",
 			zap.String("channel", channel))
 		return "", fmt.Errorf("channel %q not found (cache refresh was rate-limited, try again later)", channel)
 	}
 
-	// Second attempt after successful refresh
+	// Look again even if the refresh failed: it falls back to the cache file,
+	// which another process may have updated with this channel.
 	channelsMaps = ch.apiProvider.ProvideChannelsMaps()
 	chn, ok = channelsMaps.ChannelsInv[channel]
 	if !ok {
+		if refreshErr != nil {
+			ch.logger.Error("Failed to refresh channels cache",
+				zap.String("channel", channel),
+				zap.Error(refreshErr))
+			return "", fmt.Errorf("channel %q not found and cache refresh failed: %w", channel, refreshErr)
+		}
 		ch.logger.Error("Channel not found even after cache refresh",
 			zap.String("channel", channel))
 		return "", fmt.Errorf("channel %q not found", channel)
