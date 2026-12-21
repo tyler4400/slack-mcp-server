@@ -43,6 +43,9 @@ var ErrRefreshRateLimited = errors.New("refresh skipped due to rate limiting")
 // and cleans up the temp file on rename failure.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("creating cache directory: %w", err)
+	}
 	tmp, err := os.CreateTemp(dir, ".cache_*.tmp")
 	if err != nil {
 		return fmt.Errorf("creating temp file: %w", err)
@@ -70,8 +73,15 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// getCacheDir returns the appropriate cache directory for slack-mcp-server
+// getCacheDir tries the configured directory, then the user cache, then ".".
 func getCacheDir() string {
+	if dir := strings.TrimSpace(os.Getenv("SLACK_MCP_CACHE_DIR")); dir != "" {
+		dir = filepath.Clean(dir)
+		if err := os.MkdirAll(dir, 0700); err == nil {
+			return dir
+		}
+	}
+
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		// Fallback to current directory if we can't get user cache dir
@@ -84,6 +94,28 @@ func getCacheDir() string {
 		return "."
 	}
 	return dir
+}
+
+// resolveCachePaths applies per-file overrides before choosing a shared cache directory.
+func resolveCachePaths(teamID string) (usersCache, channelsCache string) {
+	usersCache = strings.TrimSpace(os.Getenv("SLACK_MCP_USERS_CACHE"))
+	channelsCache = strings.TrimSpace(os.Getenv("SLACK_MCP_CHANNELS_CACHE"))
+	if usersCache != "" && channelsCache != "" {
+		return usersCache, channelsCache
+	}
+
+	dir := getCacheDir()
+	prefix := ""
+	if teamID != "" {
+		prefix = teamID + "_"
+	}
+	if usersCache == "" {
+		usersCache = filepath.Join(dir, prefix+"users_cache.json")
+	}
+	if channelsCache == "" {
+		channelsCache = filepath.Join(dir, prefix+"channels_cache_v2.json")
+	}
+	return usersCache, channelsCache
 }
 
 // getCacheTTL returns the cache TTL from SLACK_MCP_CACHE_TTL env var or default (24 hours).
@@ -173,16 +205,6 @@ func validateAuthAndGetTeamID(authProvider auth.Provider, logger *zap.Logger) (s
 		zap.String("user", authResp.User))
 
 	return authResp.TeamID, nil
-}
-
-// getCachePathWithTeamID returns a cache file path prefixed with TeamID for workspace isolation.
-// If TeamID is empty, returns the default filename without prefix.
-func getCachePathWithTeamID(teamID, filename string) string {
-	cacheDir := getCacheDir()
-	if teamID != "" {
-		return filepath.Join(cacheDir, teamID+"_"+filename)
-	}
-	return filepath.Join(cacheDir, filename)
 }
 
 type UsersCache struct {
@@ -754,15 +776,7 @@ func newWithXOXP(transport string, authProvider auth.ValueAuth, logger *zap.Logg
 		logger.Fatal("Authentication failed - check your Slack tokens", zap.Error(err))
 	}
 
-	usersCache := os.Getenv("SLACK_MCP_USERS_CACHE")
-	if usersCache == "" {
-		usersCache = getCachePathWithTeamID(teamID, "users_cache.json")
-	}
-
-	channelsCache := os.Getenv("SLACK_MCP_CHANNELS_CACHE")
-	if channelsCache == "" {
-		channelsCache = getCachePathWithTeamID(teamID, "channels_cache_v2.json")
-	}
+	usersCache, channelsCache := resolveCachePaths(teamID)
 
 	if os.Getenv("SLACK_MCP_XOXP_TOKEN") == "demo" || (os.Getenv("SLACK_MCP_XOXC_TOKEN") == "demo" && os.Getenv("SLACK_MCP_XOXD_TOKEN") == "demo") {
 		logger.Info("Demo credentials are set, skip.")
@@ -814,15 +828,7 @@ func newWithXOXC(transport string, authProvider auth.ValueAuth, logger *zap.Logg
 		logger.Fatal("Authentication failed - check your Slack tokens", zap.Error(err))
 	}
 
-	usersCache := os.Getenv("SLACK_MCP_USERS_CACHE")
-	if usersCache == "" {
-		usersCache = getCachePathWithTeamID(teamID, "users_cache.json")
-	}
-
-	channelsCache := os.Getenv("SLACK_MCP_CHANNELS_CACHE")
-	if channelsCache == "" {
-		channelsCache = getCachePathWithTeamID(teamID, "channels_cache_v2.json")
-	}
+	usersCache, channelsCache := resolveCachePaths(teamID)
 
 	if os.Getenv("SLACK_MCP_XOXP_TOKEN") == "demo" || (os.Getenv("SLACK_MCP_XOXC_TOKEN") == "demo" && os.Getenv("SLACK_MCP_XOXD_TOKEN") == "demo") {
 		logger.Info("Demo credentials are set, skip.")

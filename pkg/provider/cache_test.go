@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -259,12 +260,12 @@ func TestChannelIDPatterns(t *testing.T) {
 		channel string
 		needs   bool
 	}{
-		{"C1234567890", false},  // Standard channel ID
-		{"G1234567890", false},  // Private channel ID (legacy)
-		{"D1234567890", false},  // DM ID
-		{"#general", true},      // Channel name - needs lookup
-		{"@john.doe", true},     // User DM name - needs lookup
-		{"", false},             // Empty - no lookup
+		{"C1234567890", false}, // Standard channel ID
+		{"G1234567890", false}, // Private channel ID (legacy)
+		{"D1234567890", false}, // DM ID
+		{"#general", true},     // Channel name - needs lookup
+		{"@john.doe", true},    // User DM name - needs lookup
+		{"", false},            // Empty - no lookup
 	}
 
 	for _, tt := range tests {
@@ -310,17 +311,139 @@ func TestRefreshOnErrorPattern(t *testing.T) {
 	})
 }
 
-// TestGetCacheDir verifies the cache directory is created correctly.
-func TestGetCacheDir(t *testing.T) {
-	dir := getCacheDir()
+// setupCacheEnv isolates the platform's user cache and returns the expected default directory.
+func setupCacheEnv(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CACHE_HOME", root)
+	t.Setenv("LocalAppData", root)
+	t.Setenv("SLACK_MCP_CACHE_DIR", "")
+	t.Setenv("SLACK_MCP_USERS_CACHE", "")
+	t.Setenv("SLACK_MCP_CHANNELS_CACHE", "")
 
-	assert.NotEmpty(t, dir, "cache dir should not be empty")
-	assert.Contains(t, dir, "slack-mcp-server", "cache dir should contain app name")
+	dir, err := os.UserCacheDir()
+	require.NoError(t, err)
+	return filepath.Join(dir, "slack-mcp-server")
+}
 
-	// Directory should exist after getCacheDir() creates it
+func requireCacheDir(t *testing.T, dir string) {
+	t.Helper()
 	info, err := os.Stat(dir)
-	require.NoError(t, err, "cache directory should exist")
-	assert.True(t, info.IsDir(), "cache path should be a directory")
+	require.NoError(t, err)
+	require.True(t, info.IsDir(), "%s should be a directory", dir)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0700), info.Mode().Perm(), dir)
+	}
+}
+
+func TestGetCacheDir(t *testing.T) {
+	want := setupCacheEnv(t)
+	require.Equal(t, want, getCacheDir())
+	requireCacheDir(t, want)
+}
+
+func TestResolveCachePaths(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		dir := setupCacheEnv(t)
+		users, channels := resolveCachePaths("T123")
+		assert.Equal(t, filepath.Join(dir, "T123_users_cache.json"), users)
+		assert.Equal(t, filepath.Join(dir, "T123_channels_cache_v2.json"), channels)
+		requireCacheDir(t, dir)
+	})
+
+	for _, tc := range []struct {
+		name, teamID, users, channels string
+	}{
+		{"configured directory with team", "T123", "T123_users_cache.json", "T123_channels_cache_v2.json"},
+		{"configured directory without team", "", "users_cache.json", "channels_cache_v2.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupCacheEnv(t)
+			dir := filepath.Join(t.TempDir(), "nested", "cache")
+			t.Setenv("SLACK_MCP_CACHE_DIR", " \t"+dir+"/./ \n")
+			users, channels := resolveCachePaths(tc.teamID)
+			assert.Equal(t, filepath.Join(dir, tc.users), users)
+			assert.Equal(t, filepath.Join(dir, tc.channels), channels)
+			requireCacheDir(t, dir)
+		})
+	}
+
+	t.Run("whitespace only directory", func(t *testing.T) {
+		dir := setupCacheEnv(t)
+		t.Setenv("SLACK_MCP_CACHE_DIR", " \t\n ")
+		users, channels := resolveCachePaths("T123")
+		assert.Equal(t, filepath.Join(dir, "T123_users_cache.json"), users)
+		assert.Equal(t, filepath.Join(dir, "T123_channels_cache_v2.json"), channels)
+		requireCacheDir(t, dir)
+	})
+
+	t.Run("file overrides", func(t *testing.T) {
+		setupCacheEnv(t)
+		root := t.TempDir()
+		dir := filepath.Join(root, "cache")
+		t.Setenv("SLACK_MCP_CACHE_DIR", dir)
+		usersFile := filepath.Join(root, "custom-users.json")
+		channelsFile := filepath.Join(root, "custom-channels.json")
+
+		t.Setenv("SLACK_MCP_USERS_CACHE", " "+usersFile+"\t")
+		t.Setenv("SLACK_MCP_CHANNELS_CACHE", "\n"+channelsFile+" ")
+		users, channels := resolveCachePaths("T123")
+		assert.Equal(t, usersFile, users)
+		assert.Equal(t, channelsFile, channels)
+		assert.NoDirExists(t, dir)
+
+		t.Setenv("SLACK_MCP_CHANNELS_CACHE", " \t")
+		users, channels = resolveCachePaths("T123")
+		assert.Equal(t, usersFile, users)
+		assert.Equal(t, filepath.Join(dir, "T123_channels_cache_v2.json"), channels)
+
+		t.Setenv("SLACK_MCP_USERS_CACHE", "\n ")
+		t.Setenv("SLACK_MCP_CHANNELS_CACHE", " "+channelsFile+" ")
+		users, channels = resolveCachePaths("T123")
+		assert.Equal(t, filepath.Join(dir, "T123_users_cache.json"), users)
+		assert.Equal(t, channelsFile, channels)
+	})
+
+	t.Run("uncreatable configured directory", func(t *testing.T) {
+		dir := setupCacheEnv(t)
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, nil, 0600))
+		t.Setenv("SLACK_MCP_CACHE_DIR", filepath.Join(file, "cache"))
+		users, channels := resolveCachePaths("T123")
+		assert.Equal(t, filepath.Join(dir, "T123_users_cache.json"), users)
+		assert.Equal(t, filepath.Join(dir, "T123_channels_cache_v2.json"), channels)
+		requireCacheDir(t, dir)
+	})
+
+	t.Run("neither directory can be created", func(t *testing.T) {
+		dir := setupCacheEnv(t)
+		require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0700))
+		require.NoError(t, os.WriteFile(dir, nil, 0600))
+		t.Setenv("SLACK_MCP_CACHE_DIR", filepath.Join(dir, "cache"))
+		users, channels := resolveCachePaths("T123")
+		assert.Equal(t, "T123_users_cache.json", users)
+		assert.Equal(t, "T123_channels_cache_v2.json", channels)
+	})
+}
+
+func TestAtomicWriteFileCreatesNestedDirectories(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "parent")
+	dir := filepath.Join(parent, "nested")
+	path := filepath.Join(dir, "users.json")
+	data := []byte("[]")
+	require.NoError(t, atomicWriteFile(path, data, 0600))
+	requireCacheDir(t, parent)
+	requireCacheDir(t, dir)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, data, got)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
 }
 
 // TestDefaultCacheTTLIs24Hours verifies that the default cache TTL is 24 hours.
