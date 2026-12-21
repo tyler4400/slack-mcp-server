@@ -75,22 +75,33 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 
 // getCacheDir tries the configured directory, then the user cache, then ".".
 func getCacheDir() string {
+	return getCacheDirWithLogger(nil)
+}
+
+func getCacheDirWithLogger(logger *zap.Logger) string {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
 	if dir := strings.TrimSpace(os.Getenv("SLACK_MCP_CACHE_DIR")); dir != "" {
 		dir = filepath.Clean(dir)
-		if err := os.MkdirAll(dir, 0700); err == nil {
+		err := os.MkdirAll(dir, 0700)
+		if err == nil {
 			return dir
 		}
+		logger.Warn("Cannot create configured cache directory, falling back to the user cache",
+			zap.String("configured_cache_dir", dir), zap.Error(err))
 	}
 
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
-		// Fallback to current directory if we can't get user cache dir
+		logger.Warn("Cannot resolve user cache directory, falling back to the current directory", zap.Error(err))
 		return "."
 	}
 
 	dir := filepath.Join(cacheDir, "slack-mcp-server")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		// Fallback to current directory if we can't create cache dir
+		logger.Warn("Cannot create user cache directory, falling back to the current directory",
+			zap.String("cache_dir", dir), zap.Error(err))
 		return "."
 	}
 	return dir
@@ -98,13 +109,17 @@ func getCacheDir() string {
 
 // resolveCachePaths applies per-file overrides before choosing a shared cache directory.
 func resolveCachePaths(teamID string) (usersCache, channelsCache string) {
+	return resolveCachePathsWithLogger(teamID, nil)
+}
+
+func resolveCachePathsWithLogger(teamID string, logger *zap.Logger) (usersCache, channelsCache string) {
 	usersCache = strings.TrimSpace(os.Getenv("SLACK_MCP_USERS_CACHE"))
 	channelsCache = strings.TrimSpace(os.Getenv("SLACK_MCP_CHANNELS_CACHE"))
 	if usersCache != "" && channelsCache != "" {
 		return usersCache, channelsCache
 	}
 
-	dir := getCacheDir()
+	dir := getCacheDirWithLogger(logger)
 	prefix := ""
 	if teamID != "" {
 		prefix = teamID + "_"
@@ -765,6 +780,14 @@ func New(transport string, logger *zap.Logger) *ApiProvider {
 	return newWithXOXC(transport, authProvider, logger)
 }
 
+func (ap *ApiProvider) logCacheConfig() {
+	ap.logger.Info("Configured cache paths",
+		zap.String("transport", ap.transport),
+		zap.String("users_cache", ap.usersCachePath),
+		zap.String("channels_cache", ap.channelsCachePath),
+		zap.Duration("cache_ttl", ap.cacheTTL))
+}
+
 func newWithXOXP(transport string, authProvider auth.ValueAuth, logger *zap.Logger) *ApiProvider {
 	var (
 		client *MCPSlackClient
@@ -776,7 +799,7 @@ func newWithXOXP(transport string, authProvider auth.ValueAuth, logger *zap.Logg
 		logger.Fatal("Authentication failed - check your Slack tokens", zap.Error(err))
 	}
 
-	usersCache, channelsCache := resolveCachePaths(teamID)
+	usersCache, channelsCache := resolveCachePathsWithLogger(teamID, logger)
 
 	if os.Getenv("SLACK_MCP_XOXP_TOKEN") == "demo" || (os.Getenv("SLACK_MCP_XOXC_TOKEN") == "demo" && os.Getenv("SLACK_MCP_XOXD_TOKEN") == "demo") {
 		logger.Info("Demo credentials are set, skip.")
@@ -799,6 +822,7 @@ func newWithXOXP(transport string, authProvider auth.ValueAuth, logger *zap.Logg
 		usersCachePath:    usersCache,
 		channelsCachePath: channelsCache,
 	}
+	ap.logCacheConfig()
 	// Initialize with empty snapshots
 	ap.usersSnapshot.Store(&UsersCache{
 		Users:    make(map[string]slack.User),
@@ -828,7 +852,7 @@ func newWithXOXC(transport string, authProvider auth.ValueAuth, logger *zap.Logg
 		logger.Fatal("Authentication failed - check your Slack tokens", zap.Error(err))
 	}
 
-	usersCache, channelsCache := resolveCachePaths(teamID)
+	usersCache, channelsCache := resolveCachePathsWithLogger(teamID, logger)
 
 	if os.Getenv("SLACK_MCP_XOXP_TOKEN") == "demo" || (os.Getenv("SLACK_MCP_XOXC_TOKEN") == "demo" && os.Getenv("SLACK_MCP_XOXD_TOKEN") == "demo") {
 		logger.Info("Demo credentials are set, skip.")
@@ -851,6 +875,7 @@ func newWithXOXC(transport string, authProvider auth.ValueAuth, logger *zap.Logg
 		usersCachePath:    usersCache,
 		channelsCachePath: channelsCache,
 	}
+	ap.logCacheConfig()
 	// Initialize with empty snapshots
 	ap.usersSnapshot.Store(&UsersCache{
 		Users:    make(map[string]slack.User),

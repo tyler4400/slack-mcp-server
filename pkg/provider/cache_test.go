@@ -13,6 +13,8 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // TestGetCacheTTL tests the app-specific logic in getCacheTTL:
@@ -369,6 +371,19 @@ func TestResolveCachePaths(t *testing.T) {
 		})
 	}
 
+	t.Run("directory name with spaces", func(t *testing.T) {
+		setupCacheEnv(t)
+		dir := filepath.Join(t.TempDir(), "slack cache dir")
+		t.Setenv("SLACK_MCP_CACHE_DIR", dir)
+		core, logs := observer.New(zap.WarnLevel)
+
+		users, channels := resolveCachePathsWithLogger("T123", zap.New(core))
+		assert.Equal(t, filepath.Join(dir, "T123_users_cache.json"), users)
+		assert.Equal(t, filepath.Join(dir, "T123_channels_cache_v2.json"), channels)
+		requireCacheDir(t, dir)
+		assert.Zero(t, logs.Len())
+	})
+
 	t.Run("whitespace only directory", func(t *testing.T) {
 		dir := setupCacheEnv(t)
 		t.Setenv("SLACK_MCP_CACHE_DIR", " \t\n ")
@@ -405,6 +420,26 @@ func TestResolveCachePaths(t *testing.T) {
 		assert.Equal(t, channelsFile, channels)
 	})
 
+	t.Run("configured directory is a regular file", func(t *testing.T) {
+		dir := setupCacheEnv(t)
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, nil, 0600))
+		t.Setenv("SLACK_MCP_CACHE_DIR", file)
+		core, logs := observer.New(zap.WarnLevel)
+
+		users, channels := resolveCachePathsWithLogger("T123", zap.New(core))
+		assert.Equal(t, filepath.Join(dir, "T123_users_cache.json"), users)
+		assert.Equal(t, filepath.Join(dir, "T123_channels_cache_v2.json"), channels)
+		requireCacheDir(t, dir)
+
+		entries := logs.All()
+		require.Len(t, entries, 1)
+		assert.Equal(t, zap.WarnLevel, entries[0].Level)
+		fields := entries[0].ContextMap()
+		assert.Equal(t, file, fields["configured_cache_dir"])
+		assert.NotEmpty(t, fields["error"])
+	})
+
 	t.Run("uncreatable configured directory", func(t *testing.T) {
 		dir := setupCacheEnv(t)
 		file := filepath.Join(t.TempDir(), "file")
@@ -421,10 +456,57 @@ func TestResolveCachePaths(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0700))
 		require.NoError(t, os.WriteFile(dir, nil, 0600))
 		t.Setenv("SLACK_MCP_CACHE_DIR", filepath.Join(dir, "cache"))
-		users, channels := resolveCachePaths("T123")
+		core, logs := observer.New(zap.WarnLevel)
+
+		users, channels := resolveCachePathsWithLogger("T123", zap.New(core))
 		assert.Equal(t, "T123_users_cache.json", users)
 		assert.Equal(t, "T123_channels_cache_v2.json", channels)
+		warnings := logs.FilterLevelExact(zap.WarnLevel).All()
+		require.Len(t, warnings, 2)
+		fields := warnings[1].ContextMap()
+		assert.Equal(t, dir, fields["cache_dir"])
+		assert.NotEmpty(t, fields["error"])
 	})
+}
+
+func TestLogCacheConfig(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	ap := &ApiProvider{
+		logger:            zap.New(core),
+		transport:         "http",
+		usersCachePath:    "custom-users.json",
+		channelsCachePath: "T123_channels_cache_v2.json",
+		cacheTTL:          30 * time.Minute,
+	}
+	ap.logCacheConfig()
+	entries := logs.All()
+	require.Len(t, entries, 1)
+	assert.Equal(t, zap.InfoLevel, entries[0].Level)
+	assert.Equal(t, "Configured cache paths", entries[0].Message)
+	fields := entries[0].ContextMap()
+	assert.Equal(t, ap.transport, fields["transport"])
+	assert.Equal(t, ap.usersCachePath, fields["users_cache"])
+	assert.Equal(t, ap.channelsCachePath, fields["channels_cache"])
+	assert.Equal(t, ap.cacheTTL, fields["cache_ttl"])
+
+	core, logs = observer.New(zap.WarnLevel)
+	ap.logger = zap.New(core)
+	ap.logCacheConfig()
+	assert.Zero(t, logs.Len())
+}
+
+func TestAtomicWriteFileParentIsRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	parent := filepath.Join(dir, "parent")
+	require.NoError(t, os.WriteFile(parent, nil, 0600))
+
+	err := atomicWriteFile(filepath.Join(parent, "users.json"), []byte("[]"), 0600)
+	require.Error(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "parent", entries[0].Name())
+	assert.True(t, entries[0].Type().IsRegular())
 }
 
 func TestAtomicWriteFileCreatesNestedDirectories(t *testing.T) {
